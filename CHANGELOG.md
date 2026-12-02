@@ -11,6 +11,11 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
 
 ## [Unreleased]
 
+### Changed
+
+- The monthly refresh of throwaway email domains starts CI on its pull request by itself. You no longer close and
+  reopen the pull request to run the tests.
+
 ## [1.0.0] - 2026-12-02
 
 The first public release. stomp.to is a link-in-bio service built for AI: a page for everyone at `/{handle}`, an editor,

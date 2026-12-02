@@ -43,6 +43,20 @@ shows where things live.
 6. Open a pull request. Say what changed and why, and add a line under **Unreleased** in
    [CHANGELOG.md](CHANGELOG.md) if people will notice the change.
 
+## Review
+
+Nothing reaches `main` without a pull request, and a pull request merges only when:
+
+- **CI passes:** the secret scan and the typecheck, tests and build.
+- **A maintainer approves it.** `.github/CODEOWNERS` asks [the maintainers](AUTHORS.md#maintainers) for every change, and
+  only their approval counts. An approval from a bot, GitHub Actions included, doesn't.
+- **The approval is for the latest push.** A new push dismisses earlier approvals, and someone other than the person who
+  pushed last has to approve it.
+- **Every review comment is resolved.**
+
+Bots open pull requests too: Dependabot for security updates, and a monthly job that refreshes the list of throwaway
+email domains. They go through the same review.
+
 ## Conventions
 
 [CLAUDE.md](CLAUDE.md) has the conventions the code follows. It's written for AI coding agents, and it works just as

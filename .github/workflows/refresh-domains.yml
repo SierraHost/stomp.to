@@ -1,9 +1,11 @@
 name: Refresh throwaway domains
 
 # Once a month, refreshes the list of throwaway email domains (src/worker/data/disposable-domains.txt) with
-# scripts/update-disposable-domains.mjs, and opens a pull request with the change for a maintainer to check and merge.
-# GitHub doesn't run other workflows on a pull request this token opens: close and reopen it to run CI. The repository
-# must allow it (Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests").
+# scripts/update-disposable-domains.mjs, and opens a pull request with the change for a maintainer to review and merge.
+# GitHub doesn't start workflows for a pull request this token opens, so the job starts CI on the branch itself. The
+# repository must allow it (Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests").
+# The review rules still apply: a maintainer has to approve the pull request, and an approval from GitHub Actions
+# doesn't count.
 on:
   schedule:
     - cron: "17 6 1 * *"
@@ -19,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     steps:
@@ -45,5 +48,6 @@ jobs:
           if [ "$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq length)" = "0" ]; then
             gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" \
               --title "Refresh the throwaway email domains" \
-              --body "The monthly refresh of \`$file\` from disposable/disposable-email-domains (scripts/update-disposable-domains.mjs). Close and reopen this pull request to run CI: its tests check that no big real provider made it onto the list."
+              --body "The monthly refresh of \`$file\` from disposable/disposable-email-domains (scripts/update-disposable-domains.mjs). CI runs on it: its tests check that no big real provider made it onto the list."
           fi
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
