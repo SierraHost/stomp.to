@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="https://stomp.to/import_demo">Live demo</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#develop-and-test">Develop</a> ·
@@ -41,6 +42,10 @@ runs on Cloudflare Workers, and it was built for AI from the start:
 
 Every page also has `llms.txt`, `profile.json` and schema.org data, so AI apps and search engines read it the way people
 do.
+
+**See a live page:** [stomp.to/import_demo](https://stomp.to/import_demo) is a demo for a made-up travel creator, with
+trip guides, a podcast, gear picks and a contact card. Its [llms.txt](https://stomp.to/import_demo/llms.txt) and
+[profile.json](https://stomp.to/import_demo/profile.json) show what an AI reads.
 
 This repository is the open-source core. [stomp.to](https://stomp.to) is the hosted service run on it by Sierra Host
 LLC.
