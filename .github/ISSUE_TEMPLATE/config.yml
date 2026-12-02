@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/SierraHost/stomp.to/security/advisories/new
+    about: Please report security problems privately, not as an issue.
+  - name: Help with stomp.to (the hosted service)
+    url: https://stomp.to
+    about: For your stomp.to account or page, email hello@stomp.to.

@@ -1,0 +1,116 @@
+{
+  "name": "stomp",
+  "version": "1.0.0",
+  "description": "Link-in-bio pages built for AI: an editor, an owner MCP server and a public MCP server for every page. Runs on Cloudflare Workers.",
+  "keywords": [
+    "link-in-bio",
+    "mcp",
+    "model-context-protocol",
+    "ai",
+    "cloudflare-workers",
+    "cloudflare-d1",
+    "hono",
+    "react",
+    "self-hosted"
+  ],
+  "homepage": "https://stomp.to",
+  "bugs": {
+    "url": "https://github.com/SierraHost/stomp.to/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SierraHost/stomp.to.git"
+  },
+  "license": "MIT",
+  "author": "Sierra Host LLC",
+  "contributors": [
+    {
+      "name": "David Sudarma",
+      "url": "https://github.com/riceguitar"
+    },
+    {
+      "name": "Chris Thompson",
+      "url": "https://github.com/ChrisThompsonTLDR"
+    }
+  ],
+  "scripts": {
+    "dev": "vite",
+    "dev:core": "STOMP_CORE=1 vite",
+    "build": "vite build",
+    "build:core": "STOMP_CORE=1 vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:core": "STOMP_CORE=1 vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "wrangler d1 migrations apply stomp --local --persist-to .wrangler/state $([ -z \"$STOMP_CORE\" ] && [ -f cloud/wrangler.jsonc ] && echo -c cloud/wrangler.jsonc)",
+    "deploy": "node scripts/check-deploy.mjs && vite build && wrangler deploy",
+    "deploy:core": "node scripts/check-deploy.mjs --core && STOMP_CORE=1 vite build && wrangler deploy",
+    "e2e": "node scripts/e2e-owner-mcp.mjs"
+  },
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.2.4",
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@simplewebauthn/browser": "14.0.0",
+    "@simplewebauthn/server": "14.1.0",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^4.13.19",
+    "jsqr": "1.4.0",
+    "mediabunny": "1.65.2",
+    "qrcode-generator": "^2.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "simple-icons": "^16.38.0",
+    "stripe": "23.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.70.1",
+    "@cloudflare/vitest-plugin": "^1.8.5",
+    "@cloudflare/workers-types": "^5.20261120.1",
+    "@fontsource/archivo-black": "^5.3.0",
+    "@fontsource/bebas-neue": "^5.3.0",
+    "@fontsource/caveat": "^5.3.0",
+    "@fontsource/dm-sans": "^5.3.0",
+    "@fontsource/dm-serif-display": "^5.3.0",
+    "@fontsource/fraunces": "^5.3.0",
+    "@fontsource/hepta-slab": "^5.3.0",
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/lora": "^5.3.0",
+    "@fontsource/montserrat": "^5.3.0",
+    "@fontsource/nunito": "^5.3.0",
+    "@fontsource/pacifico": "^5.3.0",
+    "@fontsource/playfair-display": "^5.3.0",
+    "@fontsource/poppins": "^5.3.0",
+    "@fontsource/quicksand": "^5.3.0",
+    "@fontsource/space-grotesk": "^5.3.0",
+    "@fontsource/space-mono": "^5.3.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "drizzle-kit": "^0.31.11",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.165.0"
+  },
+  "private": true,
+  "type": "module",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd"
+    ]
+  }
+}

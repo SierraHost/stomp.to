@@ -1,0 +1,16 @@
+# Secret scanning for this repository, with gitleaks (https://github.com/gitleaks/gitleaks).
+# CI runs it over every commit on each push and pull request. Run it yourself before you push:
+#
+#   gitleaks git . --config .gitleaks.toml --redact
+#
+# Keep exceptions narrow: one file and one shape each, never a whole folder.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Passkey AAGUIDs: public UUIDs that name password managers, not secrets"
+condition = "AND"
+paths = ['''^src/worker/auth/passkeys\.ts$''']
+regexTarget = "match"
+regexes = ['''"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"''']

@@ -1,0 +1,30 @@
+# Dependencies and build output
+node_modules
+dist/
+.wrangler/
+*.log
+.DS_Store
+
+# Secrets: local settings and keys never go in the repository (SECURITY.md)
+.dev.vars
+.dev.vars.*
+.env*
+*.pem
+*.key
+.mcp-registry-key
+
+# Tools and notes that stay on your machine
+.claude/
+.superpowers/
+reports/
+research_notes/
+
+# Media folders the core doesn't ship: photos and screenshots can carry licenses or real people
+public/photos/
+public/samples/
+public/shots/
+
+# Output of local screenshot and recording scripts
+.mobile-check/
+.screens/
+.videos/

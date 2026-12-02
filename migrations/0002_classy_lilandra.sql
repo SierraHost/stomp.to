@@ -1,0 +1,1 @@
+ALTER TABLE `pages` ADD `sensitive` integer DEFAULT false NOT NULL;

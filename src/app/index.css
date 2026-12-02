@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+@theme {
+  --color-lime: #c6ff3d;
+}
+
+html {
+  background: #f4f4f0;
+  color: #0a0a0a;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Sheets and drawers: a short slide in, or a fade when motion is reduced. Utilities, so lg: works on them. */
+@keyframes stomp-up {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes stomp-drawer {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+@keyframes stomp-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+:root {
+  --anim-up: stomp-up 200ms ease-out;
+  --anim-drawer: stomp-drawer 200ms cubic-bezier(.2, .8, .2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --anim-up: stomp-fade 200ms ease-out;
+    --anim-drawer: stomp-fade 200ms ease-out;
+  }
+}
+@utility anim-up {
+  animation: var(--anim-up);
+}
+@utility anim-drawer {
+  animation: var(--anim-drawer);
+}
+@utility anim-fade {
+  animation: stomp-fade 200ms ease-out;
+}
+
+/* Link animation previews in the editor (the public page has the same keyframes). */
+@keyframes a-pulse { 0%, 16%, 100% { transform: scale(1); } 6% { transform: scale(1.06); } 11% { transform: scale(.98); } }
+@keyframes a-wobble { 0%, 16%, 100% { transform: rotate(0); } 3% { transform: rotate(-4deg); } 6% { transform: rotate(3.5deg); } 9% { transform: rotate(-2deg); } 12% { transform: rotate(1deg); } }
+@keyframes a-bounce { 0%, 18%, 100% { transform: translateY(0); } 5% { transform: translateY(-5px); } 9% { transform: translateY(0); } 12% { transform: translateY(-2px); } 15% { transform: translateY(0); } }
+@keyframes a-glow { 0%, 40%, 100% { box-shadow: 0 0 0 0 rgb(10 10 10 / 0); } 18% { box-shadow: 0 0 14px 4px rgb(10 10 10 / .35); } }
+@utility preview-pulse { animation: a-pulse 2.4s ease-in-out infinite; }
+@utility preview-wobble { animation: a-wobble 2.4s ease-in-out infinite; }
+@utility preview-bounce { animation: a-bounce 2.4s ease-in-out infinite; }
+@utility preview-glow { animation: a-glow 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .preview-pulse, .preview-wobble, .preview-bounce, .preview-glow { animation: none; }
+}
+
+/* The scrollbar's space stays reserved when a drawer pins the page, so nothing slides sideways (desktop). */
+html {
+  scrollbar-gutter: stable;
+}

@@ -1,0 +1,84 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // A template for running stomp.to's core on your own Cloudflare account: the bindings the Worker needs, with
+  // placeholder ids. Create the resources (README.md, Deploy), paste their ids below, and add your domain under "routes".
+  "name": "my-stomp",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-15",
+  // global_fetch_strictly_public: outbound fetch() (Linktree import, OAuth client metadata) can only reach the public internet.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    // env.ASSETS: the static files (public/) and the editor's build, for the Worker to serve when it needs to.
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // The Worker handles every path except the editor SPA, its built assets and the files in public/.
+    "run_worker_first": ["/*", "!/assets/*", "!/src/*", "!/node_modules/*", "!/@*", "!/edit", "!/edit/*", "!/login", "!/stats", "!/connect", "!/favicon.svg", "!/favicon.ico", "!/icon-48.png", "!/icon-192.png", "!/icon-512.png", "!/site.webmanifest", "!/og.png", "!/apple-touch-icon.png", "!/fonts/*"]
+  },
+  // `pnpm wrangler d1 create stomp`, then paste its database_id here.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stomp",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // MEDIA is public (photos, served at /media). FILES is private: the store's product files, served only through
+  // signed download links. `pnpm wrangler r2 bucket create <name>` for each.
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "stomp-media" },
+    { "binding": "FILES", "bucket_name": "stomp-files" }
+  ],
+  // `pnpm wrangler kv namespace create OAUTH_KV`, then paste its id here.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "ratelimits": [
+    { "name": "AUTH_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "HIT_LIMITER", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } },
+    // Subscribes, messages and abuse reports from visitors and their AI.
+    { "name": "VISITOR_LIMITER", "namespace_id": "1003", "simple": { "limit": 5, "period": 60 } }
+  ],
+  // Workers AI: page drafts from a description, the Monday stats summaries and the content checks. Daily caps live in
+  // src/worker/services/usage.ts.
+  "ai": { "binding": "AI" },
+  // Cloudflare Images (services/media.ts): photos over 2 MB, and iPhone (HEIC) photos, that the device couldn't shrink
+  // are made small here before they're stored.
+  "images": { "binding": "IMAGES" },
+  // Public values only; secrets go in with `pnpm wrangler secret put <NAME>` (src/worker/env.ts lists them all).
+  // SITE_URL: your site's address, like "https://example.com". Emails sent by the cron jobs (weekly summaries, release
+  //   reminders, getting-started emails, delivery retries) link to it and wait until it's set; new contact cards link to it.
+  // ADMIN_EMAILS: who may open the /admin dashboard (comma-separated).
+  // CONTACT_EMAIL: the public contact address: abuse reports are emailed to it, and pages show it.
+  // EMAIL_FROM: the address the site's emails come from, where replies reach you (summaries, reports, buyers' emails).
+  //   Unset: CONTACT_EMAIL. EMAIL_FROM_LOGIN: sign-in links, confirmations and relayed messages. Unset: EMAIL_FROM.
+  //   Both must be in allowed_sender_addresses below. With neither set (nor CONTACT_EMAIL), no email is sent.
+  // TAX_WATCH_EMAIL: who gets the weekly sales-tax watch while the store is on. Unset: CONTACT_EMAIL.
+  // MEDIA_URL: a custom domain on the MEDIA bucket ("https://media.example.com") to serve photos and videos from
+  //   Cloudflare's cache. Unset: the Worker serves them at /media/.
+  // STORE_ENABLED "1" turns on selling, which needs the Stripe secrets (env.ts).
+  // PLATFORM_FEE_PERCENT: your fee on each sale, in percent of what the buyer pays for ("0" for none; decimals allowed).
+  // PRO_MONTHLY_USD: Pro's monthly price in dollars, which takes the fee away for a page. Pro is offered only with a fee,
+  //   this, and STRIPE_PRO_PRICE_ID (a matching monthly price) and STRIPE_PORTAL_CONFIGURATION_ID set. Leave it empty for no Pro.
+  // TURNSTILE_SITE_KEY and GOOGLE_CLIENT_ID turn on Turnstile and "Continue with Google" once their secrets are set too.
+  // MAILING_ADDRESS: your postal address, printed at the foot of the getting-started emails, which send only while it's set.
+  "vars": {
+    "SITE_URL": "",
+    "ADMIN_EMAILS": "",
+    "CONTACT_EMAIL": "",
+    "EMAIL_FROM": "",
+    "EMAIL_FROM_LOGIN": "",
+    "TAX_WATCH_EMAIL": "",
+    "MEDIA_URL": "",
+    "STORE_ENABLED": "0",
+    "PLATFORM_FEE_PERCENT": "0",
+    "PRO_MONTHLY_USD": ""
+  },
+  // Cloudflare Email Sending: the addresses the Worker may send from (EMAIL_FROM and EMAIL_FROM_LOGIN above; see
+  // src/worker/services/mail.ts). Replace these with addresses on your own domain, onboarded to Email Sending.
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hello@example.com", "login@example.com"] }],
+  // Until you add your domain the Worker answers on workers.dev. Once the domain is on Cloudflare:
+  // "routes": [{ "pattern": "example.com", "custom_domain": true }],
+  // Daily: expired sessions and sign-in tokens, the store's sweep, purchase codes. Monday 15:00 UTC: stats summaries
+  // and the sales-tax watch. Hourly: feeds, shops, release reminders, retries, and delivery emails that never went.
+  "triggers": { "crons": ["17 4 * * *", "0 15 * * MON", "7 * * * *"] },
+  "observability": { "enabled": true }
+}
