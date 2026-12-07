@@ -48,14 +48,12 @@ shows where things live.
 Nothing reaches `main` without a pull request, and a pull request merges only when:
 
 - **CI passes:** the secret scan and the typecheck, tests and build.
-- **A maintainer approves it.** `.github/CODEOWNERS` asks [the maintainers](AUTHORS.md#maintainers) for every change, and
-  only their approval counts. An approval from a bot, GitHub Actions included, doesn't.
-- **The approval is for the latest push.** A new push dismisses earlier approvals, and someone other than the person who
-  pushed last has to approve it.
 - **Every review comment is resolved.**
+- **A maintainer merges it.** Only [the maintainers](AUTHORS.md#maintainers) can merge, and `.github/CODEOWNERS` asks them
+  to review every change. A maintainer can merge their own pull request once CI passes.
 
 Bots open pull requests too: Dependabot for security updates, and a monthly job that refreshes the list of throwaway
-email domains. They go through the same review.
+email domains. A maintainer reviews and merges those too.
 
 ## Conventions
 
