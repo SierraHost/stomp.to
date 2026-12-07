@@ -88,6 +88,44 @@ describe("Cloudflare's custom hostnames", () => {
     expect(await refusal(hostnames.create("links.client.org"))).toMatchObject({ code: "unavailable" });
   });
 
+  it("blames our API token, not the domain, when Cloudflare refuses it", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const hostnames = customHostnames(on())!;
+    const plain = { code: "unavailable", tokenRefused: true, message: "Custom domains aren't working right now. Try again later." };
+    // As Cloudflare answered a wrong token live: 400, code 9106.
+    fake.tokenRefused = { status: 400, code: 9106, message: "Authentication failed (status: 400)" };
+    const wrong = await refusal(hostnames.create("www.client.org"));
+    expect(wrong).toBeInstanceOf(HostnameError);
+    expect(wrong).toMatchObject(plain);
+    const said = error.mock.calls.flat().map(String).join(" ");
+    expect(said).toContain("zone_test");
+    expect(said).toContain("refused the API token (400, code 9106)");
+    expect(said).not.toContain("cf_test_token");
+    expect(said).not.toContain("Authentication failed");
+    // A token without the zone's permission: 403, code 9109.
+    fake.tokenRefused = { status: 403, code: 9109, message: "Unauthorized to access requested resource" };
+    expect(await refusal(hostnames.create("www.client.org"))).toMatchObject(plain);
+    expect(await refusal(hostnames.find("www.client.org"))).toMatchObject(plain);
+    expect(await refusal(hostnames.get("cfh_1"))).toMatchObject(plain);
+    expect(await refusal(hostnames.remove("cfh_1"))).toMatchObject(plain);
+    // Every one of Cloudflare's codes for a refused token, at any status; and 401 or 403 with any code, or none.
+    for (const code of [6003, 6111, 9103, 9106, 9109, 10000, 10001]) {
+      fake.tokenRefused = { status: 400, code, message: "Refused" };
+      expect(await refusal(hostnames.create("www.client.org")), String(code)).toMatchObject(plain);
+    }
+    for (const status of [401, 403]) {
+      fake.tokenRefused = { status, message: "Refused" };
+      expect(await refusal(hostnames.create("www.client.org")), String(status)).toMatchObject(plain);
+    }
+    expect(fake.hostnames.size).toBe(0);
+    // Other refusals are still the domain's or Cloudflare's.
+    fake.tokenRefused = null;
+    fake.refuse("bad.client.org", "That hostname isn't allowed.");
+    expect(await refusal(hostnames.create("bad.client.org"))).toMatchObject({ code: "invalid", tokenRefused: false });
+    fake.down = true;
+    expect(await refusal(hostnames.create("links.client.org"))).toMatchObject({ code: "unavailable", tokenRefused: false });
+  });
+
   it("never logs the token", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     fake.down = true;

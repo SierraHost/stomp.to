@@ -34,6 +34,13 @@ export type ProStatus = { active: boolean; status: string | null; currentPeriodE
 export const NO_PRO: ProStatus = { active: false, status: null, currentPeriodEnd: null, cancelAtPeriodEnd: false };
 
 /**
+ * The editor's settings screens a Pro checkout may send the buyer back to: Settings → Selling, or Settings → Custom
+ * domain, which sells Pro too. Only a name from this list, never an address, so no checkout can send anyone elsewhere.
+ */
+export const PRO_RETURN_SCREENS = ["selling", "domain"] as const;
+export type ProReturnScreen = (typeof PRO_RETURN_SCREENS)[number];
+
+/**
  * Agency as the deployment sells it, for one account and the client pages it runs: monthlyUsd a month with up to
  * includedClients client pages, extraClientUsd a month for each one after, up to maxClients without asking. Dollars
  * may have cents.
@@ -96,8 +103,11 @@ export interface PlatformBilling {
   isPro(pageId: string, now?: number): Promise<boolean>;
   /** The page's Pro, for its owners and admins. */
   status(pageId: string, now?: number): Promise<ProStatus>;
-  /** A hosted checkout to buy Pro for the page (the caller checked it's an owner or admin). Refused while Pro is on. */
-  startCheckout(a: { pageId: string; userId: string; origin: string }, now?: number): Promise<{ url: string }>;
+  /**
+   * A hosted checkout to buy Pro for the page (the caller checked it's an owner or admin), coming back to `back`
+   * (Settings → Selling unless said). Refused while Pro is on.
+   */
+  startCheckout(a: { pageId: string; userId: string; origin: string; back?: ProReturnScreen }, now?: number): Promise<{ url: string }>;
   /** The billing portal for the page's Pro (card, invoices, cancelling), coming back to selling settings. */
   openPortal(a: { pageId: string; origin: string }): Promise<{ url: string }>;
   /**

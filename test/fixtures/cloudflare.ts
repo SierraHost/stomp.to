@@ -41,11 +41,18 @@ export type FakeCloudflare = {
   hostnames: Map<string, Hostname>;
   /** Every request answers 503 while true. */
   down: boolean;
+  /**
+   * While set, every request is refused as Cloudflare refuses a wrong API token: this status, error code and message
+   * (it answered a wrong token with 400, code 9106, "Authentication failed (status: 400)").
+   */
+  tokenRefused: { status: number; code?: number; message: string } | null;
   calls: CloudflareCall[];
 };
 
 const envelope = (result: unknown, status = 200) => Response.json({ success: true, errors: [], messages: [], result }, { status });
-const failure = (status: number, code: number, message: string) => Response.json({ success: false, errors: [{ code, message }], messages: [], result: null }, { status });
+const failure = (status: number, code: number | undefined, message: string) => Response.json({ success: false, errors: [{ code, message }], messages: [], result: null }, { status });
+/** Cloudflare down: a 503 without an error code (10000 and the like are its codes for a refused API token). */
+const unavailable = (message: string) => failure(503, undefined, message);
 
 export function fakeCloudflare(): FakeCloudflare {
   const hostnames = new Map<string, Hostname>();
@@ -71,6 +78,7 @@ export function fakeCloudflare(): FakeCloudflare {
     hostnames,
     calls,
     down: false,
+    tokenRefused: null,
     activate(hostname) {
       const h = byName(hostname);
       if (!h) throw new Error(`No hostname ${hostname} in the fake`);
@@ -97,7 +105,8 @@ export function fakeCloudflare(): FakeCloudflare {
       const url = new URL(request.url);
       const text = request.method === "GET" || request.method === "DELETE" ? "" : await request.text();
       calls.push({ method: request.method, path: url.pathname + url.search, auth: request.headers.get("authorization"), body: text ? JSON.parse(text) : null });
-      if (fake.down) return failure(503, 10000, "Service unavailable");
+      if (fake.down) return unavailable("Service unavailable");
+      if (fake.tokenRefused) return failure(fake.tokenRefused.status, fake.tokenRefused.code, fake.tokenRefused.message);
       if (url.hostname !== "api.cloudflare.com") return new Response("not here", { status: 404 });
       const m = /^\/client\/v4\/zones\/([^/]+)\/custom_hostnames(?:\/([^/]+))?$/.exec(url.pathname);
       if (!m) return failure(404, 7003, "No route for that URI");
@@ -120,11 +129,11 @@ export function fakeCloudflare(): FakeCloudflare {
         if (!hostnames.delete(id)) return failure(404, 1436, "The custom hostname was not found.");
         return envelope({ id });
       }
-      return failure(405, 10000, "Method not allowed");
+      return failure(405, undefined, "Method not allowed");
     },
   };
   return fake;
 }
 
 /** Cloudflare when tests don't play it: every call fails as if it were down. */
-export const offlineCloudflareFetch: typeof fetch = async () => Response.json({ success: false, errors: [{ code: 10000, message: "No network in tests" }], messages: [], result: null }, { status: 503 });
+export const offlineCloudflareFetch: typeof fetch = async () => unavailable("No network in tests");

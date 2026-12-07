@@ -19,7 +19,7 @@ import type { PageRow } from "../worker/services/dashboard";
 import type { StaffList } from "../worker/services/staff";
 import type { ApiKeyView } from "../worker/services/apiKeys";
 import type { ConnectedApp } from "../worker/services/connectedApps";
-import type { ProStatus } from "../worker/billing";
+import type { ProReturnScreen, ProStatus } from "../worker/billing";
 import type { SaleView } from "../worker/services/sales";
 import type { SellerStatus } from "../worker/services/sellers";
 import type { SellingTerms } from "../worker/services/fees";
@@ -357,7 +357,8 @@ export const api = {
   markShipped: (id: string, note: string) => request<{ order: SaleView; emailed: boolean }>("POST", `/api/page/store/orders/${encodeURIComponent(id)}/shipped`, note.trim() ? { note: note.trim() } : {}),
   /** Same-origin, so the page's cookie goes with it; the server answers with an attachment. */
   evidenceUrl: (id: string) => `/api/page/store/orders/${encodeURIComponent(id)}/evidence`,
-  proCheckout: () => request<{ url: string }>("POST", "/api/page/store/pro/checkout"),
+  /** Stripe's checkout for Pro, coming back to the settings screen it was started from (selling unless said). */
+  proCheckout: (back?: ProReturnScreen) => request<{ url: string }>("POST", "/api/page/store/pro/checkout", back ? { back } : undefined),
   proPortal: () => request<{ url: string }>("POST", "/api/page/store/pro/portal"),
   removeProductFile: (blockId: string, fileId: string) => request<PageView>("DELETE", `/api/page/blocks/${encodeURIComponent(blockId)}/files/${encodeURIComponent(fileId)}`),
 };

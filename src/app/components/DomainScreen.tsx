@@ -66,18 +66,22 @@ function planWords(cover: string | null, plan: DomainState["plan"]): string {
 /**
  * What covers the page's domain: its Pro, an Agency account, its own domain plan (and its billing), or the ways to get
  * one that the site sells. A domain plan bought before Pro or Agency covered the page stays until it's cancelled.
+ * Stripe's checkouts for both come back here (?plan=…, ?pro=…).
  */
 function PlanCard({ state }: { state: DomainState }) {
   const { busy, go } = useStripe();
   const { plan, offer, proOffer } = state;
   const cover = coveredBy(state);
-  const done = new URLSearchParams(location.search).get("plan") === "done";
+  const query = new URLSearchParams(location.search);
+  const done = query.get("plan") === "done";
+  const proDone = query.get("pro") === "done";
   const open = !cover && !plan.active;
   if (!cover && !plan.active && !plan.status && !offer && !proOffer) return null;
   return (
     <Card title="Plan">
       <div className="grid grid-cols-1 gap-3 text-sm text-neutral-700">
         {done && !plan.active && <p className="rounded-2xl bg-lime/30 px-4 py-3 text-neutral-900">Thanks. Your domain plan turns on as soon as Stripe confirms.</p>}
+        {proDone && !state.pro && <p className="rounded-2xl bg-lime/30 px-4 py-3 text-neutral-900">Thanks. Pro turns on as soon as Stripe confirms.</p>}
         {(cover || plan.active) && <p>{planWords(cover, plan)}</p>}
         {open && state.reason && <p>{state.reason}</p>}
         {open && offer && <p>The domain itself you buy from a domain company, like the one you use now.</p>}
@@ -88,7 +92,7 @@ function PlanCard({ state }: { state: DomainState }) {
             </Button>
           )}
           {open && proOffer && (
-            <Button variant={offer ? "secondary" : "primary"} className="max-sm:w-full" disabled={!!busy} onClick={() => void go("pro", api.proCheckout)}>
+            <Button variant={offer ? "secondary" : "primary"} className="max-sm:w-full" disabled={!!busy} onClick={() => void go("pro", () => api.proCheckout("domain"))}>
               {busy === "pro" ? "Opening Stripe…" : `Get Pro: ${dollars(proOffer.monthlyUsd)} a month`}
             </Button>
           )}

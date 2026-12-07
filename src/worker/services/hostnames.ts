@@ -48,17 +48,28 @@ export type HostnameState = { id: string; hostname: string; active: boolean; sta
 
 /**
  * Why Cloudflare refused: "taken" (the hostname is already a custom hostname, in our zone or someone else's),
- * "invalid" (Cloudflare won't take it; the message is Cloudflare's), "unavailable" (Cloudflare didn't answer, or
- * failed: try again later).
+ * "invalid" (Cloudflare won't take it; the message is Cloudflare's), "unavailable" (Cloudflare didn't answer, failed,
+ * or refused our API token: try again later). `tokenRefused`: Cloudflare refused CUSTOM_DOMAINS_API_TOKEN, which is
+ * the deployment's to fix and never the domain's fault; its message is plain words for the page's owner.
  */
 export class HostnameError extends Error {
   constructor(
     public code: "taken" | "invalid" | "unavailable",
     message: string,
+    public tokenRefused = false,
   ) {
     super(message);
   }
 }
+
+/** What a page's owner is told while Cloudflare refuses our API token. */
+const DOMAINS_NOT_WORKING = "Custom domains aren't working right now. Try again later.";
+
+/**
+ * Cloudflare's error codes for an API token it won't take (wrong, expired, revoked, or without the zone's custom
+ * hostnames permission), whatever the HTTP status: it has answered a wrong token with 400 and code 9106.
+ */
+const TOKEN_REFUSED_CODES = new Set([6003, 6111, 9103, 9106, 9109, 10000, 10001]);
 
 export type Hostnames = {
   create(hostname: string): Promise<HostnameState>;
@@ -128,6 +139,13 @@ export function customHostnames(env: Env): Hostnames | null {
     }
     if (res.ok && data.success !== false) return (data.result ?? null) as T | null;
     const first = data.errors?.[0];
+    const refused = data.errors?.find((e) => e.code !== undefined && TOKEN_REFUSED_CODES.has(e.code));
+    if (res.status === 401 || res.status === 403 || refused) {
+      // Our token, not the domain: the log says so with the zone, the status and the code alone.
+      const code = refused?.code ?? first?.code;
+      console.error(`Cloudflare custom hostnames: ${what} on zone ${config!.zoneId}: Cloudflare refused the API token (${res.status}${code ? `, code ${code}` : ""}). Check CUSTOM_DOMAINS_API_TOKEN.`);
+      throw new HostnameError("unavailable", DOMAINS_NOT_WORKING, true);
+    }
     const message = (first?.message ?? "").slice(0, 300);
     console.error(`Cloudflare custom hostnames: ${what} on zone ${config!.zoneId} answered ${res.status}${first?.code ? ` (${first.code})` : ""}: ${message}`);
     if (res.status === 409 || first?.code === 1406 || /duplicate/i.test(message)) throw new HostnameError("taken", message || "That hostname is already in use.");

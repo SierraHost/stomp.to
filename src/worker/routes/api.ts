@@ -38,7 +38,7 @@ import { addDiscount, discountInputSchema, listDiscounts, removeDiscount } from 
 import { DEFAULT_STORE_SETTINGS, readStoreSettings, storeSettingsPatchSchema, taxProblem, updateStoreSettings } from "../services/storeSettings";
 import { addProductFile, removeProductFile, withoutSales } from "../services/products";
 import { listQuerySchema, listSales, markShipped, resendSale, saleEvidence, shippedInputSchema } from "../services/sales";
-import { NO_PRO, platformBilling } from "../billing";
+import { NO_PRO, platformBilling, PRO_RETURN_SCREENS } from "../billing";
 import { sellingTerms } from "../services/fees";
 import { contactEmail } from "../services/mail";
 import { limitsFor, pageDeliveryKey, pageLimits } from "../services/plans";
@@ -382,7 +382,10 @@ const page = new Hono<AppEnv>()
     if (c.var.staffOf) throw new ServiceError("unauthorized", STAFF_NO_PRO);
     await requireStoreTables(c);
     if (!sellingTerms(c.env).pro) throw new ServiceError("not_ready", "Pro isn't available yet.");
-    return c.json(await platformBilling(c.env).startCheckout({ pageId: c.var.pageId, userId: c.var.userId, origin: new URL(c.req.url).origin }));
+    // The screen Stripe sends the buyer back to: a name from the list, never an address (Settings → Selling unless said).
+    const body = await c.req.text();
+    const { back } = z.object({ back: z.enum(PRO_RETURN_SCREENS).optional() }).parse(body.trim() ? JSON.parse(body) : {});
+    return c.json(await platformBilling(c.env).startCheckout({ pageId: c.var.pageId, userId: c.var.userId, origin: new URL(c.req.url).origin, back }));
   })
   .post("/store/pro/portal", async (c) => {
     if (c.var.staffOf) throw new ServiceError("unauthorized", STAFF_NO_PRO);

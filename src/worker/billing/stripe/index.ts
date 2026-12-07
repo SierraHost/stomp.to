@@ -29,7 +29,7 @@ import { webhookWork } from "../../payments";
 import { siteBranding } from "../../payments/stripe/branding";
 import { idOf, NO_PAY_LATER, stripeCall, stripeFor, verifyWebhook } from "../../payments/stripe/client";
 import { storeRead, storeReady } from "../../services/store";
-import { AGENCY_ALMOST_READY, type BillingEnv, DOMAIN_PLAN_ALMOST_READY, NO_PRO, type PlatformBilling, type ProOffer, type ProStatus } from "../types";
+import { AGENCY_ALMOST_READY, type BillingEnv, DOMAIN_PLAN_ALMOST_READY, NO_PRO, type PlatformBilling, type ProOffer, type ProReturnScreen, type ProStatus } from "../types";
 import { agencyBilling, agencyHolds, agencyReady, syncAccountPlan } from "./agency";
 import { domainBilling, domainHolds, domainPlanReady, syncDomainPlan } from "./domain";
 import { askStripe, CHECKOUT_KEY_MS, ENDED, type Holder, planOn, refuseSecond, retire, STRIPE_DOWN } from "./subscriptions";
@@ -41,6 +41,9 @@ const CHECKOUT_STARTED = "Someone on this page just started buying Pro. Try agai
 
 /** Where Stripe's checkout and portal send people back to: the editor's selling settings. */
 const SELLING_SETTINGS = "/edit/settings/selling";
+
+/** Each screen a Pro checkout may come back to (types.ts), as its address in the editor. */
+const PRO_RETURNS: Record<ProReturnScreen, string> = { selling: SELLING_SETTINGS, domain: "/edit/settings/domain" };
 
 type Plan = typeof proPlans.$inferSelect;
 
@@ -74,10 +77,10 @@ function proOffer(env: BillingEnv): ProOffer | null {
 
 /**
  * Stripe's checkout for Pro, on the site's own account. The page's Stripe customer if it has had Pro before (so its
- * invoices stay in one place), otherwise the email of whoever is buying. Refused while Pro is on, and wherever the
- * deployment doesn't sell it.
+ * invoices stay in one place), otherwise the email of whoever is buying. It comes back to the screen it was started
+ * from (selling settings unless said). Refused while Pro is on, and wherever the deployment doesn't sell it.
  */
-async function proCheckout(env: BillingEnv, a: { pageId: string; userId: string; origin: string }, now = Date.now()): Promise<{ url: string }> {
+async function proCheckout(env: BillingEnv, a: { pageId: string; userId: string; origin: string; back?: ProReturnScreen }, now = Date.now()): Promise<{ url: string }> {
   const price = env.STRIPE_PRO_PRICE_ID;
   if (!price || !proOffer(env)) throw new ServiceError("not_ready", PRO_UNAVAILABLE);
   const db = getDb(env.DB);
@@ -90,7 +93,8 @@ async function proCheckout(env: BillingEnv, a: { pageId: string; userId: string;
     if (!user) throw new ServiceError("unauthorized");
     buyer = { customer_email: user.email };
   }
-  const back = `${a.origin}${SELLING_SETTINGS}`;
+  const screen = a.back ?? "selling";
+  const back = `${a.origin}${PRO_RETURNS[screen]}`;
   const params: Stripe.Checkout.SessionCreateParams = {
     mode: "subscription",
     // Never payment_method_types: Stripe shows the payment methods turned on in its Dashboard (pay-later ones left out).
@@ -106,7 +110,9 @@ async function proCheckout(env: BillingEnv, a: { pageId: string; userId: string;
     success_url: `${back}?pro=done`,
     cancel_url: `${back}?pro=cancel`,
   };
-  const idempotencyKey = `stomp-pro-${a.pageId}-${Math.floor(now / CHECKOUT_KEY_MS)}`;
+  // A double tap gets the same session. Each screen has its own key: Stripe refuses a key sent again with another
+  // return address, and the buyer who left one screen's checkout may start again from the other.
+  const idempotencyKey = `stomp-pro-${a.pageId}-${screen === "selling" ? "" : `${screen}-`}${Math.floor(now / CHECKOUT_KEY_MS)}`;
   const session = await askStripe("making a Pro checkout", async () => {
     try {
       return await stripeFor(env).checkout.sessions.create(params, { idempotencyKey });

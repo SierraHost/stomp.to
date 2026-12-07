@@ -148,6 +148,14 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
 - On narrow phones (320px), a long webhook address no longer widens Settings → Webhooks past the screen, a key that
   reaches many pages no longer widens Settings → API keys, a failing connection's buttons drop below its message
   instead of squeezing it, and All my pages no longer splits a big number across two lines.
+- Custom domains: when Cloudflare refuses `CUSTOM_DOMAINS_API_TOKEN` (HTTP 401 or 403, or one of its authentication
+  error codes, such as 400 with code 9106), the editor says "Custom domains aren't working right now. Try again
+  later." instead of "Cloudflare can't use that domain", which blamed the owner's domain. The log says Cloudflare
+  refused the API token, with the zone, the status and the code. A connection that fails this way doesn't count
+  toward the 10 a day.
+- Buying Pro from Settings → Custom domain comes back to Custom domain, not Settings → Selling.
+  `POST /api/page/store/pro/checkout` takes an optional `back`: `"selling"` (the default) or `"domain"`, a screen's
+  name, never an address.
 
 ### Security
 

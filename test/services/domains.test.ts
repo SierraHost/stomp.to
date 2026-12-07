@@ -210,6 +210,31 @@ describe("connecting a domain", () => {
     const row = await env.DB.prepare("SELECT cf_id FROM page_domains WHERE hostname = ?").bind(orphan).first<{ cf_id: string }>();
     expect(row?.cf_id).toBe(id);
   });
+
+  it("never blames the domain when Cloudflare refuses our API token", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const o = await clientPage();
+    const notWorking = "Custom domains aren't working right now. Try again later.";
+    // As Cloudflare answered a wrong token live.
+    fake.tokenRefused = { status: 400, code: 9106, message: "Authentication failed (status: 400)" };
+    const wrong = await connect(o.cookie, freshDomain());
+    expect(wrong.status).toBe(503);
+    expect(await body(wrong)).toMatchObject({ error: "not_ready", message: notWorking });
+    expect((await state(o.cookie)).domain).toBeNull();
+    // Nothing was made, so nothing is looked for to take back.
+    expect(fake.calls.map((c) => c.method)).toEqual(["POST"]);
+    fake.tokenRefused = { status: 403, code: 9109, message: "Unauthorized to access requested resource" };
+    expect(await body(await connect(o.cookie, freshDomain()))).toMatchObject({ error: "not_ready", message: notWorking });
+
+    // Removing says the same, and keeps the domain until Cloudflare takes the token again.
+    fake.tokenRefused = null;
+    expect((await connect(o.cookie, freshDomain())).status).toBe(200);
+    fake.tokenRefused = { status: 401, code: 10000, message: "Authentication error" };
+    const remove = await domainCall("/api/page/domain", { method: "DELETE", cookie: o.cookie });
+    expect(remove.status).toBe(503);
+    expect((await body(remove)).message).toBe(notWorking);
+    expect((await state(o.cookie)).domain).not.toBeNull();
+  });
 });
 
 describe("no hostname is left at Cloudflare", () => {

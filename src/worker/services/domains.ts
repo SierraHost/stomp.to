@@ -280,10 +280,11 @@ export async function connectDomain(env: Env, pageId: string, userId: string, ra
     } else {
       await drop();
       if (e.code === "invalid") throw new ServiceError("invalid_input", `Cloudflare can't use that domain: ${e.message}`);
-      // A call that timed out may have made the hostname anyway: take it away again, if Cloudflare answers now.
-      await forgetAtCloudflare(env, hostname);
+      // A call that timed out may have made the hostname anyway: take it away again, if Cloudflare answers now. With
+      // our API token refused nothing was made, and the owner is told plainly that it isn't their domain.
+      if (!e.tokenRefused) await forgetAtCloudflare(env, hostname);
       await refundUsage(db, usageKey);
-      throw new ServiceError("not_ready", CLOUDFLARE_DOWN);
+      throw new ServiceError("not_ready", e.tokenRefused ? e.message : CLOUDFLARE_DOWN);
     }
   }
   const kept = await db
@@ -341,7 +342,7 @@ export async function stopHostname(env: Env, row: Pick<Row, "cfId" | "hostname">
       }
     }
   } catch (e) {
-    if (e instanceof HostnameError) throw new ServiceError("not_ready", "We couldn't reach Cloudflare to remove it. Try again in a minute.");
+    if (e instanceof HostnameError) throw new ServiceError("not_ready", e.tokenRefused ? e.message : "We couldn't reach Cloudflare to remove it. Try again in a minute.");
     throw e;
   }
 }
