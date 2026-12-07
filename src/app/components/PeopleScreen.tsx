@@ -92,6 +92,14 @@ export function PeopleScreen({ page, selling }: { page: PageView; selling: boole
               )}
             </li>
           ))}
+          {data?.staff.map((st) => (
+            <li key={st.email} className="flex flex-wrap items-center gap-3 rounded-2xl bg-neutral-50 px-4 py-3 ring-1 ring-black/5">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold">{st.email}</div>
+                <div className="text-xs text-neutral-500">Agency staff, through {st.via} · {st.via} decides who's on its staff</div>
+              </div>
+            </li>
+          ))}
           {data?.invites.map((i) => (
             <li key={i.id} className="flex flex-wrap items-center gap-3 rounded-2xl px-4 py-3 ring-1 ring-dashed ring-black/15">
               <div className="min-w-0 flex-1">

@@ -3,12 +3,36 @@ import type { UiIconName } from "./components/ui";
 
 /** The editor's sections, and the sheets and settings screens inside them. Pure: no window access. */
 export type Section = "page" | "design" | "audience" | "stats" | "sales" | "settings";
-export type SettingsRow = "handle" | "verified" | "people" | "passkeys" | "seo" | "redirect" | "private" | "selling" | "utm" | "tracking" | "affiliates" | "ai" | "import" | "account";
+export type SettingsRow =
+  | "handle"
+  | "domain"
+  | "verified"
+  | "people"
+  | "usage"
+  | "passkeys"
+  | "seo"
+  | "redirect"
+  | "private"
+  | "selling"
+  | "utm"
+  | "tracking"
+  | "affiliates"
+  | "ai"
+  | "apps"
+  | "api"
+  | "webhooks"
+  | "import"
+  | "plan"
+  | "staff"
+  | "account";
 export type SheetRoute = { kind: "add" } | { kind: "header" } | { kind: "block"; id: string };
 export type EditorRoute = { section: Section; sheet: SheetRoute | null; row: SettingsRow | null };
 
-/** What decides which parts of the editor exist: the store switch (GET /api/config) and the person's role on the page. */
-export type Access = { storeEnabled: boolean; role: Role };
+/**
+ * What decides which parts of the editor exist: the store switch and custom domains (GET /api/config), and the person's
+ * role on the page.
+ */
+export type Access = { storeEnabled: boolean; role: Role; customDomains?: boolean };
 const STORE_OFF: Access = { storeEnabled: false, role: "owner" };
 
 /** Selling (Sales, Settings → Selling, Add → Sell) is for the page's owner and admins, while the store is on. */
@@ -28,10 +52,37 @@ export const sectionsFor = (a: Access) => ALL_SECTIONS.filter((s) => s.id !== "s
 
 export const sectionLabel = (id: Section) => ALL_SECTIONS.find((s) => s.id === id)!.label;
 
-export const SETTINGS_ROWS: readonly SettingsRow[] = ["handle", "verified", "people", "passkeys", "seo", "redirect", "private", "selling", "utm", "tracking", "affiliates", "ai", "import", "account"];
+export const SETTINGS_ROWS: readonly SettingsRow[] = [
+  "handle",
+  "domain",
+  "verified",
+  "people",
+  "usage",
+  "passkeys",
+  "seo",
+  "redirect",
+  "private",
+  "selling",
+  "utm",
+  "tracking",
+  "affiliates",
+  "ai",
+  "apps",
+  "api",
+  "webhooks",
+  "import",
+  "plan",
+  "staff",
+  "account",
+];
 
-/** Settings rows that depend on who's asking: Selling is for owners and admins while the store is on. */
-export const settingsRowShown = (row: SettingsRow, a: Access) => row !== "selling" || canManageStore(a);
+/**
+ * Settings rows that depend on who's asking: Selling is for owners and admins while the store is on, Webhooks for
+ * owners and admins (they carry subscribers' emails and phone numbers), and Custom domain for owners and admins where
+ * the site has custom domains on.
+ */
+export const settingsRowShown = (row: SettingsRow, a: Access) =>
+  (row !== "selling" || canManageStore(a)) && (row !== "webhooks" || a.role !== "editor") && (row !== "domain" || (!!a.customDomains && a.role !== "editor"));
 
 const page = (sheet: SheetRoute | null = null): EditorRoute => ({ section: "page", sheet, row: null });
 const plain = (section: Section): EditorRoute => ({ section, sheet: null, row: null });

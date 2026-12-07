@@ -38,7 +38,7 @@ export function Connect({ page, store }: { page: PageView; store: boolean }) {
         <p className="text-sm text-neutral-500">stomp.to speaks MCP, the open standard AI assistants use to work with apps.</p>
       </div>
 
-      <Card title="Let your AI run your page" description="Then just ask: “add my new video to the top of my stomp page”, “switch to a dark theme”, “how did my links do this week?”">
+      <Card title="Let your AI run your page" description="Then just ask: “add my new video to the top of my stomp page”, “switch to a dark theme”, “how did my links do this week?”, “how did all my pages do this week?”">
         <UrlRow url={ownerUrl} />
         <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2">
           <div>

@@ -1,5 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import { raw } from "hono/html";
+import { accountSummary } from "../services/accountPlan";
 import { eq } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
@@ -240,6 +241,8 @@ export const authRoutes = new Hono<AppEnv>()
       requirePasskey,
       signin: { passkey: passkeySession, fresh: Date.now() - session.startedAt < FRESH_MS },
       passkeys: { ready, count: passkeyCount },
+      // The account's own plan and staff (Settings → Plan and Staff, and the new-page form).
+      account: await accountSummary(c.env, user.id),
     });
   })
   // Passkeys on the account (Settings → Account): list, add (options, then the browser's answer), remove.

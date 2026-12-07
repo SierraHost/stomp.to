@@ -1,7 +1,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { CONNECTION_INFO, CONNECTION_KINDS } from "../../shared/connections";
 import { THEME_PRESETS } from "../../shared/themes";
+import { WEBHOOK_EVENTS, WEBHOOK_RETRY_DAYS } from "../../shared/webhooks";
 import type { Env } from "../env";
 import type { SiteDiscovery, SiteOptions, SitePageEntry } from "../options";
 import { mcpIcons } from "../mcp/icons";
@@ -110,12 +112,18 @@ const coreIntro = (selling: SellingTerms | null) => `Link-in-bio pages built for
 /** "stomp.to keeps 4% of each sale" as the start of a sentence. */
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** "Mailchimp, Kit, … or Google Sheets": every newsletter connection but the webhook, from shared/connections.ts. */
+const NEWSLETTER_NAMES = (() => {
+  const names = CONNECTION_KINDS.filter((k) => k !== "webhook").map((k) => CONNECTION_INFO[k].name);
+  return `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
+})();
+
 /**
  * /llms.txt for the whole site: what stomp.to is and how an agent uses it. `selling` is what selling costs here
  * (services/fees.ts), or null while the store is off (STORE_ENABLED). The site's options (options.ts) add its pages,
  * its pricing page and lines for the More section (`discovery`), and may word the opening and the price (`pitch`).
  */
-export function siteLlmsTxt(origin: string, selling: SellingTerms | null, site: Pick<SiteOptions, "discovery" | "pitch"> = {}, now = new Date()): string {
+export function siteLlmsTxt(origin: string, selling: SellingTerms | null, site: Pick<SiteOptions, "discovery" | "pitch"> = {}, now = new Date(), customDomains = false): string {
   const discovery = site.discovery ?? {};
   const pitch = site.pitch ?? {};
   const pages = sitePages(discovery, now);
@@ -129,6 +137,7 @@ export function siteLlmsTxt(origin: string, selling: SellingTerms | null, site: 
     "",
     `- A page lives at ${origin}/{handle}, for example a creator's links, socials, videos and music.`,
     `- Per page, for agents: ${origin}/{handle}/llms.txt (Markdown), ${origin}/{handle}/profile.json (JSON) and ${origin}/{handle}/mcp (MCP, no auth).`,
+    ...(customDomains ? ["- A page can also have its own domain (like www.example.com); its llms.txt, profile.json and mcp then live at that domain."] : []),
     "- Hidden links are never exposed anywhere.",
     `- A page can be a free digital business card: a contact card in the Full card look (photo, name, title, company, logo, call, text, email, website, map and Save contact as a vCard), a contact QR code, and, if the owner turns it on, Swap contacts, where a visitor sends their own details back to the owner at ${origin}/{handle}/swap.`,
     "",
@@ -148,13 +157,29 @@ export function siteLlmsTxt(origin: string, selling: SellingTerms | null, site: 
     `- URL: ${origin}/mcp (streamable HTTP, OAuth 2.1 with dynamic client registration)`,
     `- Protected resource metadata: ${origin}/.well-known/oauth-protected-resource/mcp`,
     "- initialize and tools/list work without a token, so you can see the tools first. Tool calls need sign-in: a signed-out call gets a 401 challenge that starts it.",
-    "- Lets a signed-in owner's AI create and edit their page: profile (including a profile photo from a link; photos made with AI are in the editor), links (with images, as big cards, or as swipeable cards in a row), music buttons (including upcoming releases that count down and email fans on release day), headers, FAQs, photo galleries, a contact card visitors save to their phone (with weekly times such as service times), church giving links with gift options, a church page or a business card page built in one step, products from a Shopify store, embeds, rows of Instagram and TikTok posts, feeds of the newest blog posts, podcast episodes or YouTube videos (from a channel, with or without Shorts, or a playlist), book buttons, a media kit for brands, schedules, the spotlight, social icons, theme, order, stats, subscribers, messages, contacts (the people the owner met: list, add, update and remove) and import from Linktree.",
+    "- Lets a signed-in owner's AI create and edit their page: profile (including a profile photo from a link; photos made with AI are in the editor), links (with images, as big cards, or as swipeable cards in a row), music buttons (including upcoming releases that count down and email fans on release day), headers, FAQs, photo galleries, a contact card visitors save to their phone (with weekly times such as service times), church giving links with gift options, a church page or a business card page built in one step, products from a Shopify store, embeds, rows of Instagram and TikTok posts, feeds of the newest blog posts, podcast episodes or YouTube videos (from a channel, with or without Shorts, or a playlist), book buttons, a media kit for brands, schedules, the spotlight, social icons, theme, order, stats, subscribers, messages, contacts (the people the owner met: list, add, update and remove) and import from Linktree. For someone who runs several pages, it lists them all with their views, clicks, subscribers and last change, and switches between them.",
     ...(selling
       ? [
           "- Selling tools (US sellers and buyers): add_product adds a download, a call or service, a physical product or a tip jar (product fields are edited with update_block); list_sales lists orders with the last 30 days' totals; resend_purchase sends a buyer their purchase email again; export_dispute_evidence gives the evidence for a dispute. No tool refunds, connects Stripe or moves money.",
         ]
       : []),
     `- Add it to Claude, ChatGPT, Cursor or any MCP client as a custom connector: ${origin}/mcp`,
+    "",
+    "## REST API",
+    "",
+    `- REST API: ${origin}/api/v1 (Bearer API key from Settings → API keys, or OAuth). Reference: ${origin}/api/docs. OpenAPI: ${origin}/api/v1/openapi.json`,
+    "- For people's own scripts and apps: pages, blocks, profile and design, social icons, subscribers, messages, contacts, sales, stats and webhook endpoints, through the same checks as the editor. Calls are limited per minute and per day; writes take an Idempotency-Key. No call refunds a sale or changes payouts.",
+    "- Every app a person lets in (AI apps over MCP, and apps on the API through OAuth) is listed in the editor, Settings → Connected apps. Disconnecting one stops it at once and removes the webhooks it added.",
+    "",
+    "## Newsletter connections",
+    "",
+    `- A page's owner and admins can send its new confirmed subscribers to ${NEWSLETTER_NAMES}, or a signed webhook. They set them up in the editor.`,
+    "- A Mailchimp connection can also send contact swaps, the contacts the owner scans or adds, and people who send a message, each with its own tag. Only subscribers go in as subscribed; the others go in as transactional contacts, or as pending when the owner chooses Mailchimp's opt-in email. It can send everyone so far in one go, and one connection can cover several pages the person runs.",
+    "",
+    "## Webhooks",
+    "",
+    `- A page's owner and admins can send its events, signed, to their own https addresses (their server, Zapier or Make): ${WEBHOOK_EVENTS.join(", ")}. They set them up in the editor, Settings → Webhooks.`,
+    `- Each is a JSON POST of { id, event, createdAt, page, data }, with X-Stomp-Timestamp and X-Stomp-Signature (sha256= and an HMAC-SHA256 of the timestamp, a dot and the body, keyed with the webhook's secret). Failed deliveries are tried again for ${WEBHOOK_RETRY_DAYS} days.`,
     "",
     ...(selling
       ? [

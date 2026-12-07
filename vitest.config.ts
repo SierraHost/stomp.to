@@ -26,13 +26,18 @@ export const TEST_BINDINGS = {
   // A fake Google client: Google's endpoints are played by test/fixtures/google.ts.
   GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com",
   GOOGLE_CLIENT_SECRET: "test-google-secret",
+  // A made-up key (bytes 1 to 32) that seals connection and webhook secrets, so route tests can reach both.
+  INTEGRATIONS_KEY: btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1))),
 };
 
 /**
  * The core's tests (test/), run against the template wrangler.jsonc and src/worker/index.ts: the core with no site
  * options. Its vars are the template's (no fee, no Pro, no site address); on top of them, a deployment that sells: the
- * store on with a 4% fee and Pro at $15 a month, so tests that count MCP tools see every tool, and example.com
- * addresses for staff, contact and senders. Tests that need the template's own defaults pass env without these.
+ * store on with a 4% fee, Pro at $15 a month, Agency ($20 a month with 10 client pages, $2 each after, up to 100) and a
+ * domain plan at $15 a year,
+ * so tests that count MCP tools see every tool, and example.com addresses for staff, contact and senders. Tests that
+ * need the template's own defaults pass env without these. Agency's vars stay out of TEST_BINDINGS, so the hosted
+ * suite keeps production's dark Agency.
  */
 async function coreProject() {
   const migrations = await readD1Migrations(here("./migrations"));
@@ -48,6 +53,14 @@ async function coreProject() {
             STORE_ENABLED: "1",
             PLATFORM_FEE_PERCENT: "4",
             PRO_MONTHLY_USD: "15",
+            STRIPE_AGENCY_PRICE_ID: "price_test_agency",
+            AGENCY_MONTHLY_USD: "20",
+            AGENCY_INCLUDED_CLIENTS: "10",
+            AGENCY_EXTRA_CLIENT_USD: "2",
+            AGENCY_MAX_CLIENTS: "100",
+            // A domain plan at $15 a year (test/fixtures/stripe.ts DOMAIN_PRICE).
+            STRIPE_DOMAIN_PRICE_ID: "price_test_domain",
+            DOMAIN_YEARLY_USD: "15",
             ADMIN_EMAILS: "staff@example.com",
             CONTACT_EMAIL: "hello@example.com",
             EMAIL_FROM: "hello@example.com",

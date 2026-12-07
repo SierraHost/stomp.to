@@ -15,6 +15,12 @@ describe("editor API", () => {
     expect((await call("/api/page/blocks", { method: "POST", json: { type: "header", text: "x" } })).status).toBe(401);
   });
 
+  it("says how many connections the page can have", async () => {
+    const { cookie } = await withPage();
+    const res = await call("/api/page/connections", { cookie });
+    expect(await res.json()).toMatchObject({ connections: [], limit: 5 });
+  });
+
   it("checks handle availability", async () => {
     const { cookie, handle } = await withPage();
     const taken = await call(`/api/handle-available?h=${handle.toUpperCase()}`, { cookie });

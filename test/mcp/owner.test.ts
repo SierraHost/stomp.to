@@ -115,6 +115,21 @@ describe("owner MCP tools", () => {
     expect(text(claimed)).toContain(`${ORIGIN}/${handle}`);
   });
 
+  it("claims pages up to PLAN_LIMITS' number for one account", async () => {
+    const userId = await makeUser();
+    await svc.createPage(getDb(env.DB), userId, uniqueHandle("first"));
+    const server = buildOwnerMcpServer({ ...env, PLAN_LIMITS: '{"free":{"pagesOwned":1}}' }, userId, ORIGIN);
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await client.connect(b);
+    const claimed = await client.callTool({ name: "claim_handle", arguments: { handle: uniqueHandle("second") } });
+    expect(claimed.isError).toBe(true);
+    expect(text(claimed)).toBe("An account can own up to 1 page. Agency allows 100 client pages.");
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === "claim_handle")?.description).toContain("up to 1 per account");
+  });
+
   it("claims another page for someone who has one, works on it, and switches back", async () => {
     const userId = await makeUser();
     const first = await svc.createPage(getDb(env.DB), userId, uniqueHandle("first"));

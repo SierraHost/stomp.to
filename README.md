@@ -63,6 +63,8 @@ LLC.
 - A media kit at `/{handle}/kit`, with a PDF.
 - Private pages, redirects, search and sharing titles, UTM tags, a verified badge, and Meta Pixel or Google Analytics
   behind a cookie banner.
+- A page at a domain of its own (`www.example.org`), through Cloudflare for SaaS, with steps written for the owner's
+  DNS company (optional: [Custom domains](#custom-domains)).
 
 **Editor**
 
@@ -75,10 +77,15 @@ LLC.
 
 **AI and MCP**
 
-- The owner MCP server has 35 tools for pages, blocks, themes, stats, subscribers, messages and contacts, plus 4 for
+- The owner MCP server has 36 tools for pages, blocks, themes, stats, subscribers, messages and contacts, plus 4 for
   the store while it's on. OAuth 2.1 with dynamic client registration; `initialize` and `tools/list` work signed out.
+  An app stays connected while it's used: each token refresh keeps its grant 30 days more, and one unused for 30 days
+  has to reconnect.
 - The public MCP server has `get_profile`, `list_links` and `find_link` on every page, and `subscribe`,
   `send_message`, `remind_me` and `buy` where the page allows them.
+- A REST API at `/api/v1` for people's own scripts and apps such as Zapier: API keys (read only, or read and write, for
+  chosen pages or all of them) made in Settings → API keys, or the same OAuth tokens AI apps use. A reference at
+  `/api/docs` and an OpenAPI file at `/api/v1/openapi.json`.
 - Site-wide `/llms.txt`, `/.well-known/mcp/server-card.json` and `/sitemap.xml`.
 - Workers AI writes page drafts and a Monday summary of the week's stats, checks text and photos, makes AI profile
   photos and reads paper business cards. Daily caps in `src/worker/services/usage.ts` keep its cost down.
@@ -86,7 +93,10 @@ LLC.
 **Audience and stats**
 
 - An email sign-up box (double opt-in, optional phone with consent, CSV export) and a message form on every page.
-- New subscribers sent on to Mailchimp, Kit, beehiiv, Klaviyo, Flodesk, Google Sheets or a signed webhook.
+- New subscribers sent on to Mailchimp, Kit, beehiiv, Klaviyo, Flodesk, Google Sheets or a signed webhook. Mailchimp
+  can also get contact swaps, contacts and message senders, and send everyone so far.
+- Signed webhooks for new subscribers, unsubscribes, messages, contacts, sales, refunds, free claims and page changes,
+  with retries and a delivery log.
 - Contacts: people who swap with you, scanned QR codes and paper cards, with notes, tags and CSV or vCard export.
 - Stats for any date range: views, clicks, click rate, countries, QR scans and each link on its own, as a CSV too.
 
@@ -188,16 +198,46 @@ Each one stays off until its settings are in. Add vars to `wrangler.jsonc` and s
 | Passkeys | Nothing: the relying party is your domain. |
 | Spotify matching for music buttons | A Spotify app. Var `SPOTIFY_CLIENT_ID`, secret `SPOTIFY_CLIENT_SECRET`. |
 | Newsletter connections | Secret `INTEGRATIONS_KEY`: 32 random bytes, base64 (`openssl rand -base64 32`). It encrypts the API keys people save. |
+| Webhooks | Secret `INTEGRATIONS_KEY` (as for newsletter connections) and migration 0014. See [Webhooks](#webhooks). |
 | Getting-started emails | Vars `MAILING_ADDRESS` (your postal address, which US law asks for in these emails) and `SITE_URL`. Three of them also need a page of your own to point at (`links` in [`SiteOptions`](#sites-on-the-core)). |
 | Photos from your own domain | A custom domain on the `MEDIA` bucket, set as var `MEDIA_URL`, so photos come straight from Cloudflare's cache. Without it, the Worker serves them at `/media/`. |
 | Large and iPhone photos | The `IMAGES` binding (Cloudflare Images). Without it, photos over 2 MB are turned away. |
+| Custom domains | Cloudflare for SaaS on a zone of yours, a fallback origin and a wildcard under it, the `*/*` Workers route on that zone, and `SITE_URL`. Vars `CUSTOM_DOMAINS_ZONE_ID`, `CUSTOM_DOMAINS_TARGET`, secret `CUSTOM_DOMAINS_API_TOKEN`. Where you sell Pro, Agency or a domain plan, only pages they cover get one. See [Custom domains](#custom-domains). |
 | Store | See [Selling with Stripe](#selling-with-stripe). |
+
+### Webhooks
+
+Owners and admins add endpoints in Settings → Webhooks: an https address and the events it gets. Each page can send
+`subscriber.confirmed`, `subscriber.unsubscribed`, `message.received`, `contact.swapped`, `contact.added`,
+`order.paid`, `order.refunded`, `order.free_claimed` and `page.changed` (at most one a minute per page, listing each
+change and who made it). Every request is a `POST` of JSON:
+
+```json
+{ "id": "evt_…", "event": "order.paid", "createdAt": "2026-12-06T18:00:00.000Z", "page": { "id": "…", "handle": "maya" }, "data": { "order": { … } } }
+```
+
+`id` is the same on every endpoint and every retry, so receivers can drop repeats. Times are ISO 8601; money is whole
+cents with the order's `currency`. `src/shared/webhooks.ts` has every event's `data`.
+
+Headers: `X-Stomp-Event`, `X-Stomp-Event-Id`, `X-Stomp-Delivery`, `X-Stomp-Format` (the payload's format, 1),
+`X-Stomp-Timestamp` (Unix seconds) and `X-Stomp-Signature`: `sha256=` and the hex HMAC-SHA256 of
+`${timestamp}.${body}`, keyed with the endpoint's signing secret (`stomp_whsec_…`, shown once when it's added). Check
+the signature in constant time and refuse timestamps more than 5 minutes off; the editor shows a Node example.
+
+Only a 2xx answer counts; redirects aren't followed and a request times out after 10 seconds. A failed delivery is
+tried again after 1, 5 and 30 minutes, 2 and 6 hours, then every 12 hours, for 3 days. After 50 failures in a row the
+endpoint is paused and the page's owner and admins get an email; they turn it back on in Settings → Webhooks. An
+endpoint an app added (a REST hook, say a Zap's) that answers `410 Gone` is removed at once: the app has unsubscribed
+it. Each
+endpoint keeps a log of its last 100 deliveries, for 14 days. `PLAN_LIMITS` sets how many endpoints a page has and how
+many deliveries it sends a day (`webhookEndpoints`, `webhookDeliveriesPerDay`). The Webhook and Google Sheets
+connections are separate: they keep sending new subscribers with their own payload and signature.
 
 ### Selling with Stripe
 
 The store sells through Stripe Connect: each seller connects their own Stripe account, buyers pay on Stripe-hosted
 Checkout, and the money goes straight to the seller. Your platform account takes your fee off each charge, if you set
-one, and bills Pro, if you offer it.
+one, and bills Pro and Agency, if you offer them.
 
 1. In Stripe, set up Connect for your platform account and create a **restricted key** (`rk_…`). The Worker refuses
    full secret keys, and with `DEV_MODE` on it takes only test-mode keys (`rk_test_…`).
@@ -207,7 +247,7 @@ one, and bills Pro, if you offer it.
      `charge.refunded`, `charge.refund.updated`, `charge.dispute.created`, `charge.dispute.updated`,
      `charge.dispute.closed`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated` and
      `account.application.deauthorized`.
-   - `https://your-domain/stripe/platform`, for Pro on your own account (only if you offer Pro):
+   - `https://your-domain/stripe/platform`, for Pro, Agency and the domain plan on your own account (only if you offer them):
      `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`,
      `customer.subscription.deleted`, `invoice.paid` and `invoice.payment_failed`.
 3. Set the secrets `STRIPE_SECRET_KEY` and `STRIPE_CONNECT_WEBHOOK_SECRET`, and the var `STORE_ENABLED` to `"1"`.
@@ -217,10 +257,92 @@ one, and bills Pro, if you offer it.
    configuration for it in Stripe, then set `PRO_MONTHLY_USD` (what the price costs, in dollars), `STRIPE_PRO_PRICE_ID`,
    `STRIPE_PORTAL_CONFIGURATION_ID` and the secret `STRIPE_PLATFORM_WEBHOOK_SECRET`. Pro is offered only with a fee
    above 0 and all of these set.
+6. To offer Agency, a plan for one account and the client pages it runs (it raises limits; it doesn't take the selling
+   fee away): in Stripe, create a product and a **recurring, monthly, graduated** price on it (tiered, per unit,
+   licensed quantity). Tier 1 is units 1 to `AGENCY_INCLUDED_CLIENTS` at $0 a unit with a flat fee of
+   `AGENCY_MONTHLY_USD`; tier 2 is every unit after that at `AGENCY_EXTRA_CLIENT_USD` a unit. Check it with Stripe's
+   preview: 1 unit costs the flat fee, one unit past the included number adds one extra price. Set
+   `STRIPE_AGENCY_PRICE_ID` to it and the four `AGENCY_` numbers to match. Agency uses Pro's Customer Portal
+   configuration and the same webhook events; turn subscription updates off in that configuration (or leave the
+   Agency product out of them), so customers can't change their quantity there. A daily job sets each account's
+   quantity to its client pages, and Stripe prorates; it runs on its own cron trigger, `37 4 * * *`, so keep that
+   in your `wrangler.jsonc`. Agency needs the webhook secret above too.
+7. To sell a domain plan, which covers a [custom domain](#custom-domains) on one page for a yearly price: create a
+   **recurring, yearly** price in Stripe, then set `STRIPE_DOMAIN_PRICE_ID` to it and `DOMAIN_YEARLY_USD` to what it
+   costs. It uses Pro's Customer Portal configuration, webhook events and secret. Its checkouts and subscriptions carry
+   `metadata.kind = "domain"` next to `page_id`, which is how the webhook tells them from Pro.
 
 Checkout charges your fee from these settings, and the editor, `llms.txt` and the getting-started emails quote it.
 You'll also need terms for sellers and buyers: the core has none of its own, so serve them from your site and point
 `links.buyerTerms` at the buyers' ([Sites on the core](#sites-on-the-core)).
+
+### REST API
+
+The REST API at `/api/v1` does what the owner MCP tools do, for scripts and apps: pages, blocks, profile and design,
+social icons, subscribers, messages, contacts, sales, stats, integrations (with Mailchimp's Send everyone so far) and
+webhook endpoints (REST hooks, for apps like Zapier), through the same services and checks as the editor. A change it
+makes that visitors can see sends `page.changed` with `"via": "api"`.
+Its reference, written from the same list of routes, is at `/api/docs`, and as OpenAPI 3.1 at `/api/v1/openapi.json`.
+There's nothing to set up beyond the API keys migration (0015).
+
+- **Signing in.** `Authorization: Bearer <token>`, never a cookie, and no CORS headers: keys don't belong in browsers.
+  A token is an API key (`stomp_sk_` and 43 characters), made in Settings → API keys: named, read only or read and
+  write, for chosen pages or every page the person manages, now and later. Up to 20 a person; only a SHA-256 of each is
+  kept, and it's shown once. Or it's an OAuth access token from your own provider, the kind AI apps get at `/mcp`: those
+  read and write every page the person manages, as over MCP. Either acts as its person, with their role on each page
+  worked out on every call: editors can't reach subscribers, messages, contacts, sales or webhooks, and see no sales
+  numbers. A page that requires passkeys is reached only by keys made, and apps approved, in a passkey sign-in, while
+  that passkey is saved.
+- **Connected apps.** Settings → Connected apps lists the OAuth apps a person let in. Disconnect revokes the app's
+  grants (its tokens stop at once, on `/mcp` and `/api/v1`, and its refresh tokens at `/oauth/token`) and removes the webhook endpoints it added for them, which
+  are recorded with the app and shown as "added by <app> for <person>".
+- **Answers.** JSON, never cached: `{ "error": "<code>", "message": "<sentence>" }` on errors. `401` only for a missing
+  or bad token; anything refused after that is `403`. Lists are `{ data, next }`, with `?cursor=` and `limit` (1-100).
+- **Limits.** Each key or app has one count a minute, whichever pages it calls, checked against the
+  `apiCallsPerMinute` of the plan in force for each call; a call that runs then counts toward the day's
+  `apiCallsPerDay`, which it shares with AI apps (`PLAN_LIMITS`). A call refused after sign-in (read only, a page it
+  can't reach, a route that doesn't exist) counts toward the minute only; a missing or bad token isn't counted, and
+  the editor never is. Every answer to a key or app that signed in has `X-RateLimit-Limit`, `-Remaining` and `-Reset`
+  for the day and `X-RateLimit-Minute-Limit`, `-Minute-Remaining` and `-Minute-Reset` for the minute (resets in Unix
+  seconds); a `429` has `Retry-After`.
+- **Retries.** A write with `Idempotency-Key` runs once: the answer is kept 24 hours and given again to a repeat, with
+  `Idempotent-Replayed: true`. A `5xx` or `429` isn't kept, so a retry runs again.
+- **Not in the API.** Photo and file uploads, people and handovers, page settings, Pro, payouts, refunds and Stripe
+  connections. No route moves money.
+- **Before the migration.** Until the API keys migration is applied, OAuth tokens work, Settings → API keys says keys are
+  almost ready, keys are refused (`401`) and a write with `Idempotency-Key` answers `503`.
+
+### Custom domains
+
+A page can live at a domain of its own, like `www.example.org`, through Cloudflare for SaaS custom hostnames. The
+page's owner or an admin connects it in Settings → Custom domain and adds one CNAME record at their DNS company; the
+page goes live there over HTTPS once Cloudflare and the record agree. To turn it on:
+
+1. Pick a zone on your Cloudflare account (your site's own is fine) and turn on Cloudflare for SaaS: SSL/TLS → Custom
+   Hostnames. The first 100 custom hostnames are free; Cloudflare charges for more.
+2. Add two DNS records there, both proxied: `domains` and `*.domains` (AAAA `100::` works: the Worker answers, never an
+   origin). Set Custom Hostnames → Fallback origin to `domains.<your zone>` and wait for it to be active.
+3. Route every hostname on that zone to the Worker: `{ "pattern": "*/*", "zone_name": "<your zone>" }` in `routes`. If
+   `MEDIA_URL` is on the same zone, add a route for it with no Worker first, so photos skip the Worker (it passes
+   them on, as a safety net).
+4. Make an API token with Zone → SSL and Certificates → Edit on that zone alone, and set it as the secret
+   `CUSTOM_DOMAINS_API_TOKEN`. Set the vars `CUSTOM_DOMAINS_ZONE_ID` (the zone's id), `CUSTOM_DOMAINS_TARGET`
+   (`domains.<your zone>`) and `SITE_URL`.
+
+Who gets one: where you sell Pro, Agency or a domain plan (`STRIPE_DOMAIN_PRICE_ID`), a page with Pro, a page an Agency
+account covers (one of its client pages) or a page with its own domain plan; where you sell none of them, any page. Pro
+counts where the editor sells it: the store on, with a fee above 0. The domain plan is sold only to pages with neither
+Pro nor Agency; one a page bought before stays until it's cancelled. A page that loses what covers it keeps its domain
+30 days, and its owner and admins get an email when that starts and a week before it ends. A live domain that stops
+working is emailed about and kept 7 days to work again; one that never connects is let go after 14.
+
+Each domain gets its own CNAME target (`<10 letters>.domains.<your zone>`), and goes live only when Cloudflare says
+it's active and its CNAME points at that target, so a record left over from someone else's connection can't put
+another page on it. Only subdomains connect (`www.` or `links.`): the steps show how to forward the bare domain to them.
+
+While custom domains are on, the Worker answers only your site's host (`SITE_URL`, and its `www.`), `MEDIA_URL`'s host
+and pages' live domains. Every other host that reaches it, a `workers.dev` preview included, gets a plain "Page not
+found": never the editor, sign-in or OAuth.
 
 ### Updating
 
@@ -257,9 +379,10 @@ The Worker reads its settings from bindings, vars and secrets. `src/worker/env.t
 | `HIT_LIMITER` | Rate limit | Recommended | 60 page views or clicks a minute per IP and page. |
 | `VISITOR_LIMITER` | Rate limit | Recommended | 5 subscribes, messages or reports a minute per IP. |
 
-`OAUTH_PROVIDER` is added by `@cloudflare/workers-oauth-provider`; there's nothing to set. Three cron triggers run the
-background jobs: daily clean-ups, Monday's summaries at 15:00 UTC, and hourly feeds, shops, release reminders and
-retries.
+`OAUTH_PROVIDER` is added by `@cloudflare/workers-oauth-provider`; there's nothing to set. Four cron triggers run the
+background jobs: daily clean-ups, Monday's summaries at 15:00 UTC, hourly feeds, shops, release reminders, retries
+and Mailchimp's Send everyone so far runs, and every minute, webhooks (up to 150 a minute). Workers Free allows 5 cron triggers per account. Without the
+minute trigger, the hourly one sends webhooks: up to an hour late, and at most 100 an hour.
 
 ### Vars
 
@@ -273,6 +396,8 @@ Public values, in `vars` in `wrangler.jsonc`. The defaults are the template's.
 | `MEDIA_URL` | none | A custom `https://` domain on the `MEDIA` bucket, like `https://media.example.com`, for photo and video links. Without it, the Worker serves them at `/media/`. Ignored while `DEV_MODE` is on. |
 | `CONTACT_EMAIL` | none | Your public contact address. Visitors' abuse reports are emailed to it, and the report form, the purchases page and the editor show it. Hidden while unset. |
 | `ADMIN_EMAILS` | none | Comma-separated emails that may open `/admin`, the growth and health dashboard. |
+| `CUSTOM_DOMAINS_ZONE_ID` | none | The Cloudflare zone with Cloudflare for SaaS on. Pages' own domains become custom hostnames there. Custom domains are off until this, `CUSTOM_DOMAINS_TARGET`, the secret `CUSTOM_DOMAINS_API_TOKEN` and `SITE_URL` are all set. |
+| `CUSTOM_DOMAINS_TARGET` | none | The zone's fallback origin, like `domains.example.com`. Each domain is pointed at its own name under it (`k7f3q9x2ab.domains.example.com`), so `*.domains.example.com` must reach the zone too. |
 
 **Email**
 
@@ -291,11 +416,43 @@ no email is sent.
 |---|---|---|
 | `STORE_ENABLED` | `"0"` | `"1"` turns on selling: its routes, editor screens and AI tools. Needs the Stripe settings. |
 | `PLATFORM_FEE_PERCENT` | `"0"` | Your fee on each sale, in percent of what the buyer pays for, never of shipping or tax. Decimals are fine (`"2.5"`). A value that isn't a number from 0 to below 100 means no fee, and an error in the log. |
-| `PRO_MONTHLY_USD` | none | What Pro costs a month, in dollars (`"15"`). Pro takes the fee away for a page. It's offered only with a fee above 0, this, `STRIPE_PRO_PRICE_ID` and `STRIPE_PORTAL_CONFIGURATION_ID` all set. |
+| `PRO_MONTHLY_USD` | none | What Pro costs a month, in dollars (`"15"`). Pro takes the fee away for a page, and covers its [custom domain](#custom-domains) where those are on. It's offered only with a fee above 0, this, `STRIPE_PRO_PRICE_ID` and `STRIPE_PORTAL_CONFIGURATION_ID` all set. |
 | `STRIPE_PRO_PRICE_ID` | none | Pro's monthly price on your Stripe account. It must cost what `PRO_MONTHLY_USD` says. |
-| `STRIPE_PORTAL_CONFIGURATION_ID` | none | The Customer Portal configuration (`bpc_…`) where Pro subscribers manage their plan. |
+| `STRIPE_PORTAL_CONFIGURATION_ID` | none | The Customer Portal configuration (`bpc_…`) where Pro and Agency subscribers manage their plan. |
+| `STRIPE_AGENCY_PRICE_ID` | none | Agency's graduated monthly price on your Stripe account ([Selling with Stripe](#selling-with-stripe), step 6). Agency is sold only with this, the portal configuration and the four `AGENCY_` numbers set and valid. |
+| `AGENCY_MONTHLY_USD` | none | What Agency costs a month with up to `AGENCY_INCLUDED_CLIENTS` client pages, in dollars (`"20"`; cents allowed, `"9.50"`). |
+| `AGENCY_INCLUDED_CLIENTS` | none | Client pages the monthly price includes (`"10"`). A client page is one the account owns or helps run as an admin or editor. |
+| `AGENCY_EXTRA_CLIENT_USD` | none | What each client page past the included ones adds a month, in dollars (`"2"`; cents allowed, `"0.75"`). |
+| `AGENCY_MAX_CLIENTS` | none | Client pages an Agency account may have without asking (`"100"`). Past it, the editor says to email `CONTACT_EMAIL`; raise one account's cap by hand in `account_plans.max_clients`. |
+| `STRIPE_DOMAIN_PRICE_ID` | none | The domain plan's yearly price on your Stripe account: it covers a [custom domain](#custom-domains) on one page that has neither Pro nor Agency. Sold only with this, `DOMAIN_YEARLY_USD` and the portal configuration set. |
+| `DOMAIN_YEARLY_USD` | none | What the domain plan costs a year, in dollars (`"15"`; cents allowed). It must match the price. |
 | `TAX_WATCH_EMAIL` | `CONTACT_EMAIL` | Who gets the weekly sales-tax watch while the store is on: sales per US state over 12 months, with states near a threshold flagged. |
 | `PAYMENT_PROVIDER` | `stripe` | Which payment provider sellers use. Only `stripe` works today. |
+
+**Plans**
+
+Every feature works on every plan; a plan only changes how much of it a page gets.
+
+| Var | Default | What it does |
+|---|---|---|
+| `PLAN_LIMITS` | none | How much each plan allows, as JSON: `{"free": {…}, "pro": {…}, "agency": {…}}`, with any of the limits below. Pro's numbers apply to pages with Pro, Agency's to an Agency account's client pages (the pages it owns or helps run) and to the account itself. A limit left out, or that isn't a whole number from 0 up, keeps its default; a value that isn't JSON keeps them all. Either way the log says what was wrong. |
+
+| Limit | Default (free and Pro / Agency) | What it counts |
+|---|---|---|
+| `pagesOwned` | 25 / 25 | Pages one account owns. Per account, from the free plan's numbers. An Agency account goes by its client cap instead (`AGENCY_MAX_CLIENTS`). |
+| `pagesManaged` | 1,000 / 1,000 | Pages one account helps run (admin or editor) without owning them. Per account, from the free plan's numbers. An Agency account goes by its client cap instead. |
+| `helpers` | 9 / 25 | People who help run a page besides its owner, pending invites included. Per page. People whose account has Agency never count. |
+| `connections` | 5 / 25 | Newsletter, spreadsheet and webhook connections. Per page. |
+| `contacts` | 10,000 / 100,000 | Contacts a page keeps. Per page. |
+| `apiCallsPerDay` | 2,000 / 25,000 | REST API calls and AI-app calls (owner MCP tool calls) a day, together, starting again at midnight UTC. A Pro page has its own count; any other call counts for the person making it, across all their pages. Calls by an Agency account or its staff use the account's pool: Agency's number times its billed client pages (at least `AGENCY_INCLUDED_CLIENTS`). The editor never counts. |
+| `apiCallsPerMinute` | 60 / 1,200 | REST API calls a minute, per API key or OAuth app, from the plan of the day's count the call goes to. AI apps over MCP have only the day's count. |
+| `webhookEndpoints` | 5 / 50 | Webhook endpoints. Per page. |
+| `webhookDeliveriesPerDay` | 500 / 10,000 | Webhook requests a day, retries and tests included, starting again at midnight UTC. Per page; an endpoint an Agency account or its staff made uses the account's pool instead (per billed client page, shared). Past it, deliveries wait for the next day and go oldest first; one still waiting after 7 days isn't sent. The page's owner and admins get one email a day while that happens. |
+| `staff` | 0 / 10 | Agency staff: people with the account's role on every client page, as an admin at most. Per account. |
+
+Agency's built-in numbers matter only where Agency is sold. Limits are checked
+when something is added, so a page over a lower limit (its Pro ended, or the number went down) keeps what it has and
+can't add more until it's back under.
 
 **Sign-in and integrations**
 
@@ -318,6 +475,7 @@ Set with `pnpm wrangler secret put <NAME>`, or in `.dev.vars` locally. Never in 
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret. |
 | `SPOTIFY_CLIENT_SECRET` | Spotify client secret. |
 | `INTEGRATIONS_KEY` | 32 random bytes, base64. Encrypts newsletter API keys. Without it, connections stay off. |
+| `CUSTOM_DOMAINS_API_TOKEN` | A Cloudflare API token with Zone → SSL and Certificates → Edit on the `CUSTOM_DOMAINS_ZONE_ID` zone, and nothing else. It makes and removes pages' custom hostnames. |
 
 ### Local only
 
@@ -463,8 +621,10 @@ Two seams keep money code in one place each:
   `sellers.ts`, the webhook route) only sees the types in `payments/types.ts` and gets a provider from
   `paymentsFor(env)`. The `SellerPayments` interface covers seller accounts, onboarding, checkouts, refunds, disputes,
   the platform fee and webhooks. Stripe is the only adapter.
-- **Platform billing** (`src/worker/billing/`). Pro is reached only through `platformBilling(env)` and the
-  `PlatformBilling` interface: whether a page has Pro, its status, checkout, the billing portal and webhooks.
+- **Platform billing** (`src/worker/billing/`). Pro and Agency are reached only through `platformBilling(env)` and the
+  `PlatformBilling` interface: whether a page has Pro or an account has Agency, their status, checkout, the billing
+  portal, the Agency bill's client count and webhooks. Only `billing/` reads `pro_plans` and `account_plans` (a page's
+  handover is the one exception, in `services/members.ts`).
 
 `test/payments/boundaries.test.ts` checks the seams: only the adapters import Stripe's SDK, and nothing outside each
 folder reaches past its `index.ts`.

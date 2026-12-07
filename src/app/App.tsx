@@ -9,6 +9,7 @@ import { safeNext } from "../shared/next";
 import { parseEditorPath } from "./nav";
 import { Login } from "./routes/Login";
 import { Onboarding } from "./routes/Onboarding";
+import { AllPages } from "./routes/AllPages";
 import { Workspace } from "./Workspace";
 
 export function App() {
@@ -59,8 +60,9 @@ export function App() {
           help: text(c.help),
           contact: text(c.contact),
           signInNote: text(c.signInNote),
+          customDomains: c.customDomains === true,
         }),
-      () => setConfig({ storeEnabled: false, google: false, passkeys: false, host: location.host, help: null, contact: null, signInNote: null }),
+      () => setConfig({ storeEnabled: false, google: false, passkeys: false, host: location.host, help: null, contact: null, signInNote: null, customDomains: false }),
     );
   }, [load]);
 
@@ -88,13 +90,15 @@ export function App() {
         ) : !me.page ? (
           <Onboarding initialHandle={query(search, "handle") ?? ""} onCreated={load} />
         ) : path === "/edit/new" ? (
-          <Onboarding initialHandle="" another onCreated={load} />
+          <Onboarding initialHandle="" another account={me.account} onCreated={load} />
+        ) : path === "/edit/pages" ? (
+          <AllPages />
         ) : (
           <Workspace
             me={me}
             page={me.page}
             storeEnabled={config.storeEnabled}
-            route={parseEditorPath(path, { storeEnabled: config.storeEnabled, role: me.role })}
+            route={parseEditorPath(path, { storeEnabled: config.storeEnabled, role: me.role, customDomains: config.customDomains })}
             setPage={setPage}
             setDigest={setDigest}
             onPasskeyAdded={passkeyAdded}

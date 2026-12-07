@@ -382,3 +382,371 @@ describe("before migration 0010", () => {
     }
   });
 });
+
+/**
+ * The API keys migration (api_keys, api_key_pages, api_idempotency) ships before it's applied: Settings → API says keys
+ * are almost ready, and the editor keeps working. Found by what it creates, so its number can change.
+ */
+describe("before the API keys migration", () => {
+  const TABLES = ["api_key_pages", "api_keys", "api_idempotency", "webhook_endpoint_apps", "revoked_grants"];
+  const restore = async () => {
+    const m = env.TEST_MIGRATIONS.find((x) => x.queries.some((q) => q.includes("CREATE TABLE `api_keys`")))!;
+    for (const q of m.queries) await env.DB.prepare(q).run();
+  };
+
+  it("says API keys are almost ready and keeps the editor working", async () => {
+    const cookie = await signIn();
+    expect((await call("/api/page", { method: "POST", cookie, json: { handle: uniqueHandle("nokey") } })).status).toBe(200);
+    await env.DB.exec(TABLES.map((t) => `DROP TABLE ${t}`).join(";"));
+    try {
+      expect(await (await call("/api/account/keys", { cookie })).json()).toMatchObject({ ready: false, keys: [] });
+      const made = await call("/api/account/keys", { method: "POST", cookie, json: { name: "Zap", access: "read", pages: "all" } });
+      expect(made.status).toBe(503);
+      expect(((await made.json()) as { message: string }).message).toBe("API keys are almost ready. Try again in a little while.");
+      expect((await call("/api/me", { cookie })).status).toBe(200);
+      expect((await call("/api/page", { cookie })).status).toBe(200);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("takes OAuth tokens on the REST API, and turns key bearers away", async () => {
+    const { makeKey, v1 } = await import("../api");
+    const { oauthToken } = await import("../oauth");
+    const cookie = await signIn();
+    expect((await call("/api/page", { method: "POST", cookie, json: { handle: uniqueHandle("nokey") } })).status).toBe(200);
+    const [key, token] = [await makeKey(cookie), await oauthToken(cookie)];
+    await env.DB.exec(TABLES.map((t) => `DROP TABLE ${t}`).join(";"));
+    try {
+      expect((await v1("/pages", token)).status).toBe(200);
+      expect((await v1("/pages", key)).status).toBe(401);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("says Idempotency-Key is almost ready, and runs writes sent without it", async () => {
+    const { makeKey, v1 } = await import("../api");
+    const cookie = await signIn();
+    expect((await call("/api/page", { method: "POST", cookie, json: { handle: uniqueHandle("nokey") } })).status).toBe(200);
+    const key = await makeKey(cookie);
+    await env.DB.exec("DROP TABLE api_idempotency");
+    try {
+      const withKey = await v1("/pages", key, { method: "POST", json: { handle: uniqueHandle("idem") }, headers: { "idempotency-key": "k1" } });
+      expect(withKey.status).toBe(503);
+      expect(((await withKey.json()) as { message: string }).message).toBe("Idempotency-Key is almost ready. Try again in a little while, or send the request without it.");
+      expect((await v1("/pages", key, { method: "POST", json: { handle: uniqueHandle("idem") } })).status).toBe(201);
+    } finally {
+      const m = env.TEST_MIGRATIONS.find((x) => x.queries.some((q) => q.includes("CREATE TABLE `api_idempotency`")))!;
+      for (const q of m.queries.filter((q) => q.includes("api_idempotency"))) await env.DB.prepare(q).run();
+    }
+  });
+});
+
+/**
+ * Migration 0014 (webhooks) ships before it's applied. Without its tables, webhooks are almost ready: nothing to list,
+ * nothing to add, and (once events are sent) nothing sent.
+ */
+describe("before migration 0014", () => {
+  const dropWebhooks = () => env.DB.exec("DROP TABLE webhook_deliveries; DROP TABLE webhook_endpoints");
+  const restoreWebhooks = async () => {
+    const m = env.TEST_MIGRATIONS.find((x) => /^0014_/.test(x.name))!;
+    for (const q of m.queries) await env.DB.prepare(q).run();
+  };
+
+  it("says webhooks are almost ready", async () => {
+    const { addEndpoint, listEndpoints, webhooksReady } = await import("../../src/worker/services/webhooks");
+    const { createPage } = await import("../../src/worker/services/pages");
+    const { makeUser } = await import("../helpers");
+    const userId = await makeUser();
+    const actor = { pageId: (await createPage(db(), userId, uniqueHandle("nohook"))).id, userId, role: "owner" as const };
+    await dropWebhooks();
+    try {
+      expect(await webhooksReady(env)).toBe(false);
+      expect(await listEndpoints(env, actor)).toEqual([]);
+      await expect(addEndpoint(env, actor, { url: "https://hooks.example.com/a", events: ["order.paid"] })).rejects.toMatchObject({ code: "not_ready" });
+    } finally {
+      await restoreWebhooks();
+    }
+  });
+
+  it("keeps the editor and Settings → Webhooks answering without the tables", async () => {
+    const cookie = await signIn();
+    const handle = uniqueHandle("nohk");
+    expect((await call("/api/page", { method: "POST", cookie, json: { handle } })).status).toBe(200);
+    await dropWebhooks();
+    try {
+      expect(await (await call("/api/page/webhooks", { cookie })).json()).toMatchObject({ ready: false, endpoints: [] });
+      expect((await call("/api/page/webhooks", { method: "POST", cookie, json: { url: "https://hooks.example.com/a", events: ["order.paid"] } })).status).toBe(503);
+      expect((await call("/api/page/blocks", { method: "POST", cookie, json: { type: "header", text: "Still works" } })).status).toBe(200);
+      expect((await call("/api/page/usage", { cookie })).status).toBe(200);
+      expect((await call("/api/me", { cookie })).status).toBe(200);
+      expect((await call(`/${handle}`, { headers: { "user-agent": "Mozilla/5.0 (iPhone)" } })).status).toBe(200);
+      const { runDueDeliveries, pruneDeliveries } = await import("../../src/worker/services/webhooks");
+      await expect(runDueDeliveries(env)).resolves.toEqual({ sent: 0, failed: 0, held: 0, expired: 0 });
+      await expect(pruneDeliveries(env)).resolves.toEqual({ removed: 0 });
+    } finally {
+      await restoreWebhooks();
+    }
+  });
+
+  it("keeps visitors' messages, sign-ups, swaps and claims, and Stripe's events, working without the tables", async () => {
+    const { fakeStripe } = await import("../fixtures/stripe");
+    const { setStripeFetch } = await import("../../src/worker/payments/stripe/client");
+    const { offlineStripeFetch } = await import("../fixtures/stripe");
+    const { addProduct, callWith, checkout, connectEvent, mailEnv, orderOf, shop } = await import("../fixtures/store");
+    const { ORIGIN } = await import("../helpers");
+    const fake = fakeStripe();
+    setStripeFetch(fake.fetch);
+    setStoreEnabledForTests(true);
+    const s = await shop();
+    expect((await call("/api/page/visitors", { method: "PUT", cookie: s.cookie, json: { allowSubscribe: true, allowMessages: true } })).status).toBe(200);
+    let page = await svc.addBlock(db(), s.pageId, { type: "contact", name: "Rae Lin", email: "rae@example.com" });
+    page = await svc.updateBlock(db(), s.pageId, page.blocks.find((b) => b.type === "contact")!.id, { swap: true });
+    const free = await addProduct(s, { title: "Free zine", priceCents: null });
+    const sessionId = await checkout(s, await addProduct(s));
+    fake.paySession(sessionId, { email: "buyer@example.com", state: "OR" });
+    const form = (fields: Record<string, string>) => ({ method: "POST", headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString(), cf: { country: "US" } }) as RequestInit;
+    await dropWebhooks();
+    try {
+      const { env: e, sent } = mailEnv();
+      expect((await callWith(e, `/${s.handle}/message`, form({ fromName: "Sam", fromEmail: "sam@example.com", message: "Hello" }))).status).toBe(200);
+      expect((await callWith(e, `/${s.handle}/subscribe`, form({ email: "fan@example.com" }))).status).toBe(200);
+      const confirmLink = sent.map((m) => m.text ?? "").join("\n").match(/https:\/\/stomp\.test\/s\/confirm\?t=\S+/)![0];
+      expect((await callWith(e, "/s/confirm", form({ t: new URL(confirmLink).searchParams.get("t")! }))).status).toBe(200);
+      expect((await callWith(e, `/${s.handle}/swap`, form({ name: "Jordan Lee", email: "jordan@example.com" }))).status).toBe(200);
+      expect((await callWith(e, `/${s.handle}/p/${free.slug}/buy`, form({ email: "fan@example.com" }))).status).toBe(303);
+      expect((await connectEvent(e, "checkout.session.completed", structuredClone(fake.checkoutSessions.get(sessionId)!), s.account)).status).toBe(200);
+      expect((await orderOf(sessionId))!.status).toBe("paid");
+    } finally {
+      setStripeFetch(offlineStripeFetch);
+      setStoreEnabledForTests(false);
+      await restoreWebhooks();
+    }
+  });
+});
+
+/**
+ * Migration 0016 (Agency: account plans, staff and their invites) ships before it's applied. Without its tables no
+ * one has Agency, pages and people work as on the free plan, and buying Agency or adding staff says it's almost ready.
+ */
+describe("before migration 0016", () => {
+  // Children first: nothing references these three but users.
+  const TABLES = ["agency_invites", "agency_staff", "account_plans"];
+  const drop = () => env.DB.exec(TABLES.map((t) => `DROP TABLE IF EXISTS ${t}`).join(";"));
+  const restore = async () => {
+    const m = env.TEST_MIGRATIONS.find((x) => x.queries.some((q) => q.includes("CREATE TABLE `account_plans`")))!;
+    for (const q of m.queries) await env.DB.prepare(q).run();
+  };
+
+  it("has no Agency in billing, and buying it says it's almost ready", async () => {
+    const { platformBilling, NO_AGENCY } = await import("../../src/worker/billing");
+    const { makeUser } = await import("../helpers");
+    const userId = await makeUser();
+    await drop();
+    try {
+      const billing = platformBilling(env);
+      expect(await billing.isAgency(userId)).toBe(false);
+      expect(await billing.agencyStatus(userId)).toEqual(NO_AGENCY);
+      expect(await billing.agenciesAmong([userId])).toEqual(new Set());
+      await expect(billing.startAgencyCheckout({ userId, origin: "https://stomp.test", clients: 3 })).rejects.toMatchObject({
+        code: "not_ready",
+        message: "Agency is almost ready. Try again in a little while.",
+      });
+      expect(await billing.setAgencyClients(userId, 4)).toBe("skipped");
+      expect(await billing.liveAgencies()).toEqual([]);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("makes pages, and sends and accepts invites, as on the free plan", async () => {
+    const { makeUser } = await import("../helpers");
+    const { invitePerson, acceptInvite } = await import("../../src/worker/services/members");
+    const { planFor } = await import("../../src/worker/services/plans");
+    const ownerId = await makeUser();
+    const helperEmail = `${uniqueHandle("pre")}@example.com`;
+    const helper = await makeUser(helperEmail);
+    await drop();
+    try {
+      const page = await svc.newPage(env, ownerId, uniqueHandle("pre"));
+      expect(await planFor(env, page.id)).toBe("free");
+      const { devLink } = await invitePerson(env, page.id, ownerId, { email: helperEmail, role: "editor" }, "https://stomp.test");
+      expect(await acceptInvite(env, helper, new URL(devLink!).searchParams.get("t")!)).toMatchObject({ pageId: page.id });
+      const cookie = await signIn();
+      expect((await call("/api/page", { method: "POST", cookie, json: { handle: uniqueHandle("pre") } })).status).toBe(200);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("has no staff: people reach only their own pages, and adding staff says Agency is almost ready", async () => {
+    const { makeUser } = await import("../helpers");
+    const { accessiblePages } = await import("../../src/worker/services/members");
+    const { inviteStaff } = await import("../../src/worker/services/staff");
+    const { giveAgency } = await import("../fixtures/plans");
+    const userId = await makeUser();
+    await giveAgency(userId);
+    const page = await svc.createPage(db(), userId, uniqueHandle("pre"));
+    await drop();
+    try {
+      expect((await accessiblePages(db(), userId)).map((p) => p.pageId)).toEqual([page.id]);
+      await expect(inviteStaff(env, userId, `${uniqueHandle("pre")}@example.com`, "https://stomp.test")).rejects.toMatchObject({ code: "not_ready", message: "Agency is almost ready. Try again in a little while." });
+    } finally {
+      await restore();
+    }
+  });
+
+  it("shows the account's plan as free, and says buying Agency is almost ready", async () => {
+    const cookie = await signIn();
+    await drop();
+    try {
+      const plan = await call("/api/account/plan", { cookie });
+      expect(plan.status).toBe(200);
+      expect(((await plan.json()) as { agency: { active: boolean } }).agency.active).toBe(false);
+      expect((await call("/api/account/plan/checkout", { method: "POST", cookie })).status).toBe(503);
+      expect((await call("/api/account/staff", { cookie })).status).toBe(200);
+      expect((await call("/api/me", { cookie })).status).toBe(200);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("skips the daily Agency job", async () => {
+    const { runAgencyBilling } = await import("../../src/worker/services/agency");
+    await drop();
+    try {
+      expect(await runAgencyBilling(env)).toBe("skipped: migration 0016 isn't applied");
+    } finally {
+      await restore();
+    }
+  });
+
+  it("answers Agency's Stripe events 503, so Stripe sends them again, and ignores events that don't say whose they are", async () => {
+    const subscription = { id: "sub_test_before_0016", object: "subscription", status: "active", items: { data: [] } };
+    await drop();
+    try {
+      expect((await postWebhook("platform", stripeEvent("customer.subscription.updated", { ...subscription, metadata: { account_id: "someone" } }))).status).toBe(503);
+      expect((await postWebhook("platform", stripeEvent("customer.subscription.updated", { ...subscription, metadata: {} }))).status).toBe(200);
+    } finally {
+      await restore();
+    }
+  });
+});
+
+/**
+ * Migration 0018 (page_domains, domain_plans) ships before it's applied: pages, the editor and the page sitemap keep
+ * working, Settings → Custom domain says it's almost ready, and connecting a domain or buying a domain plan is 503.
+ */
+describe("before migration 0018", () => {
+  const drop = () => env.DB.exec("DROP TABLE page_domains; DROP TABLE domain_plans");
+  /** The migration that makes the two tables, found by what it makes (not its number, which moves with main). */
+  const restore = async () => {
+    const m = env.TEST_MIGRATIONS.find((x) => x.queries.some((q) => q.includes("CREATE TABLE `page_domains`")))!;
+    for (const q of m.queries) await env.DB.prepare(q).run();
+  };
+
+  it("keeps pages and the editor working, and says custom domains are almost ready", async () => {
+    const { domainCall } = await import("../fixtures/domains");
+    const { giveAgency } = await import("../fixtures/plans");
+    const { owner } = await import("../api");
+    const o = await owner("nodom");
+    await giveAgency(o.userId);
+    const single = await owner("nodom");
+    await drop();
+    try {
+      const state = await domainCall("/api/page/domain", { cookie: o.cookie });
+      expect(state.status).toBe(200);
+      expect(await state.json()).toMatchObject({ ready: false, domain: null, plan: { active: false } });
+      const put = await domainCall("/api/page/domain", { method: "PUT", cookie: o.cookie, json: { hostname: `www.${uniqueHandle("c")}.org` } });
+      expect(put.status).toBe(503);
+      expect(((await put.json()) as { message: string }).message).toBe("Custom domains are almost ready. Try again soon.");
+      expect((await domainCall("/api/page/domain", { method: "DELETE", cookie: o.cookie })).status).toBe(200);
+      expect((await domainCall("/api/page", { cookie: o.cookie })).status).toBe(200);
+      expect((await domainCall("/api/page/domain/plan/checkout", { method: "POST", cookie: single.cookie })).status).toBe(503);
+      expect((await call(`/${o.handle}`, { headers: { "user-agent": "Mozilla/5.0 (iPhone)" } })).status).toBe(200);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("serves pages and the page sitemap, and treats a page's domain as an unknown host", async () => {
+    const { domainCall } = await import("../fixtures/domains");
+    const { owner } = await import("../api");
+    const o = await owner("nodom");
+    const hostname = `links.${uniqueHandle("c")}.org`;
+    await env.DB.prepare("INSERT INTO page_domains (page_id, hostname, token, status, created_by, created_at) VALUES (?, ?, 'abcdefghij', 'live', ?, ?)").bind(o.page.id, hostname, o.userId, Date.now()).run();
+    await drop();
+    try {
+      const browser = { "user-agent": "Mozilla/5.0 (iPhone)" };
+      const page = await domainCall(`/${o.handle}`, { headers: browser });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain(`<link rel="canonical" href="https://stomp.test/${o.handle}"/>`);
+      expect((await domainCall("/pages_sitemap.xml")).status).toBe(200);
+      // Not a page's domain without the table: an unknown host, which gets nothing of the site.
+      const there = await domainCall(`https://${hostname}/`, { headers: browser });
+      expect(there.status).toBe(404);
+      expect(await there.text()).not.toContain(o.handle);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("skips the daily custom domains job", async () => {
+    const { runDomainJobs } = await import("../../src/worker/services/domains");
+    const { DOMAIN_VARS } = await import("../fixtures/cloudflare");
+    await drop();
+    try {
+      expect(await runDomainJobs({ ...env, ...DOMAIN_VARS } as typeof env, Date.now(), "https://stomp.test")).toBe("skipped: migration 0018 isn't applied");
+    } finally {
+      await restore();
+    }
+  });
+
+  it("answers a domain plan's Stripe events 503, so Stripe sends them again", async () => {
+    const subscription = { id: "sub_test_before_0018", object: "subscription", status: "active", items: { data: [] } };
+    await drop();
+    try {
+      expect((await postWebhook("platform", stripeEvent("customer.subscription.updated", { ...subscription, metadata: { page_id: "somepage", kind: "domain" } }))).status).toBe(503);
+    } finally {
+      await restore();
+    }
+  });
+});
+
+/**
+ * Migration 0017 (Mailchimp contacts) ships before it's applied. Without its tables, today's connections work as they
+ * always did, and choosing contacts or message senders says it's almost ready.
+ */
+describe("before migration 0017", () => {
+  const TABLES = ["connection_job_meta", "connection_backfills", "connection_pages", "account_connections"];
+  const drop = () => env.DB.exec(TABLES.map((t) => `DROP TABLE ${t}`).join("; "));
+  const restore = async () => {
+    const m = env.TEST_MIGRATIONS.find((x) => x.queries.some((q) => q.includes("CREATE TABLE `connection_backfills`")))!;
+    for (const q of m.queries) await env.DB.prepare(q).run();
+  };
+
+  it("keeps today's connections, and says contacts are almost ready", async () => {
+    const { fakeMailchimp } = await import("../fixtures/mailchimp");
+    const { setConnectionFetcher } = await import("../../src/worker/services/connections");
+    fakeMailchimp();
+    const cookie = await signIn();
+    expect((await call("/api/page", { method: "POST", cookie, json: { handle: uniqueHandle("nomc") } })).status).toBe(200);
+    const mailchimp = { kind: "mailchimp", values: { apiKey: "abc123-us21", listId: "list1" } };
+    expect((await call("/api/page/connections", { method: "POST", cookie, json: mailchimp })).status).toBe(200);
+    await drop();
+    try {
+      const list = (await (await call("/api/page/connections", { cookie })).json()) as { ready: boolean; contactsReady: boolean; connections: { sends: string[] }[] };
+      expect(list).toMatchObject({ ready: true, contactsReady: false });
+      expect(list.connections).toHaveLength(1);
+      expect(list.connections[0]!.sends).toEqual(["subscribers"]);
+      expect((await call("/api/page/connections", { method: "POST", cookie, json: mailchimp })).status).toBe(200);
+      const swaps = await call("/api/page/connections", { method: "POST", cookie, json: { ...mailchimp, sends: ["swaps"] } });
+      expect(swaps.status).toBe(503);
+      expect(((await swaps.json()) as { message: string }).message).toBe("Sending contacts to Mailchimp is almost ready. Try again in a little while.");
+    } finally {
+      setConnectionFetcher(async () => new Response("no network in tests", { status: 503 }));
+      await restore();
+    }
+  });
+});

@@ -179,6 +179,28 @@ describe("buying Pro", () => {
     expect(fake.requests).toHaveLength(0);
   });
 
+  it("comes back to Settings → Custom domain when bought there, and never to an address it's given", async () => {
+    const s = await shop();
+    const bought = await call("/api/page/store/pro/checkout", { method: "POST", cookie: s.cookie, json: { back: "domain" } });
+    expect(bought.status).toBe(200);
+    expect(proSessions()[0]!.body).toMatchObject({ success_url: `${ORIGIN}/edit/settings/domain?pro=done`, cancel_url: `${ORIGIN}/edit/settings/domain?pro=cancel` });
+    expect(proSessions()[0]!.idempotencyKey).toMatch(new RegExp(`^stomp-pro-${s.pageId}-domain-\\d+$`));
+    // A double tap there gets the same checkout; Settings → Selling gets its own, coming back to Selling.
+    const again = await call("/api/page/store/pro/checkout", { method: "POST", cookie: s.cookie, json: { back: "domain" } });
+    expect(((await again.json()) as { url: string }).url).toBe(((await bought.json()) as { url: string }).url);
+    const selling = await call("/api/page/store/pro/checkout", { method: "POST", cookie: s.cookie, json: { back: "selling" } });
+    expect(selling.status).toBe(200);
+    expect(proSessions().at(-1)!.body).toMatchObject({ success_url: `${ORIGIN}/edit/settings/selling?pro=done`, cancel_url: `${ORIGIN}/edit/settings/selling?pro=cancel` });
+    expect(fake.checkoutSessions.size).toBe(2);
+
+    const before = fake.requests.length;
+    for (const back of ["https://evil.example.com", "//evil.example.com", "/edit/settings/domain", "plan", ""]) {
+      const refused = await call("/api/page/store/pro/checkout", { method: "POST", cookie: s.cookie, json: { back } });
+      expect(refused.status, back).toBe(400);
+    }
+    expect(fake.requests).toHaveLength(before);
+  });
+
   it("refuses while Pro is on; once it has ended, buying again uses the page's Stripe customer", async () => {
     const s = await shop();
     const first = await withPro(s);

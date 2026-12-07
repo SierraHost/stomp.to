@@ -1,14 +1,22 @@
-import type { Me } from "../api";
+import { useEffect, useState } from "react";
+import { api, type DomainState, type Me } from "../api";
+import { DomainScreen } from "../components/DomainScreen";
+import { domainRowDetail } from "../../shared/domains";
 import { useHost } from "../config";
 import { ImportCard } from "../components/ImportCard";
 import { PeopleScreen } from "../components/PeopleScreen";
 import { AffiliatesScreen, liveRedirect, PrivateScreen, RedirectScreen, SeoScreen, TrackingScreen, UtmScreen } from "../components/settingsScreens";
 import { VerifyScreen } from "../components/VerifyScreen";
 import { AccountScreen, RequirePasskeyScreen } from "../components/PasskeyScreens";
+import { PlanScreen, StaffScreen } from "../components/AccountPlanScreens";
 import { verifiedLabel } from "../../shared/verify";
 import { Button, Card, CopyButton, SectionHeader, UiIcon } from "../components/ui";
 import { canManageStore, type SettingsRow, settingsRowShown } from "../nav";
 import { SellingScreen } from "../components/SellingScreen";
+import { UsageCard } from "../components/UsageCard";
+import { ApiKeysScreen } from "../components/ApiKeysScreen";
+import { ConnectedAppsScreen } from "../components/ConnectedAppsScreen";
+import { WebhooksScreen } from "../components/WebhooksScreen";
 import { useStore } from "../components/storeStatus";
 import { closeOverlay, openOverlay } from "../router";
 import type { SectionProps } from "../Workspace";
@@ -20,9 +28,14 @@ type StoreDetail = ReturnType<typeof useStore>["state"];
 const sellingDetail = (s: StoreDetail) =>
   !s ? "Stripe, refunds, sales tax and Pro" : !s.ready ? "Almost ready" : s.canSell ? (s.pro.active ? "Ready to sell · Pro" : "Ready to sell") : s.connected ? "Finish setting up Stripe" : "Connect Stripe to sell";
 
-const ROWS: Record<SettingsRow, { label: string; detail: (p: SectionProps["page"], me: Me, store: StoreDetail, host: string) => string }> = {
+/** The Webhooks row's one line: how many the page has, or what they're for. */
+const webhooksDetail = (n: number | null) => (n ? `${n} webhook${n === 1 ? "" : "s"}` : "Send events to your own server, Zapier or Make");
+
+const ROWS: Record<SettingsRow, { label: string; detail: (p: SectionProps["page"], me: Me, store: StoreDetail, host: string, webhooks: number | null, domain: DomainState | null) => string }> = {
   handle: { label: "Handle", detail: (p, _me, _store, host) => `${host}/${p.handle}` },
+  domain: { label: "Custom domain", detail: (_p, _me, _store, _host, _webhooks, domain) => domainRowDetail(domain) },
   verified: { label: "Verified badge", detail: (p) => (p.settings.verified ? `Verified: ${verifiedLabel(p.settings.verified)}` : "Prove the page is really yours") },
+  usage: { label: "Usage", detail: () => "People, connections, contacts, API calls and webhooks" },
   people: { label: "People", detail: (_, me) => (me.role === "owner" ? "Invite admins and editors, or hand the page over" : `You're ${me.role === "admin" ? "an admin" : "an editor"} here`) },
   passkeys: { label: "Require passkeys", detail: (_, me) => (me.requirePasskey ? "On: everyone signs in with a passkey" : "Off") },
   seo: { label: "Search and sharing", detail: (p) => (p.settings.seo.title || p.settings.seo.description || p.settings.seo.imageUrl ? "Custom" : "Default") },
@@ -33,15 +46,26 @@ const ROWS: Record<SettingsRow, { label: string; detail: (p: SectionProps["page"
   tracking: { label: "Meta Pixel and Google Analytics", detail: (p) => [p.settings.tracking.metaPixel && "Meta Pixel", p.settings.tracking.ga4 && "Google Analytics"].filter(Boolean).join(" and ") || "Off" },
   affiliates: { label: "Affiliate tags", detail: (p) => [p.settings.affiliates.amazon && "Amazon", p.settings.affiliates.bookshop && "Bookshop.org"].filter(Boolean).join(" and ") || "For book buttons" },
   ai: { label: "Connect your AI", detail: () => "Claude, ChatGPT and other AI apps" },
+  apps: { label: "Connected apps", detail: () => "AI apps and others you let in, and Disconnect" },
+  api: { label: "API keys", detail: () => "For your own scripts and apps" },
+  webhooks: { label: "Webhooks", detail: (_p, _me, _store, _host, n) => webhooksDetail(n) },
   import: { label: "Import from Linktree", detail: () => "Links, images, icons and colors" },
+  plan: { label: "Plan", detail: (_, me) => (me.account.agency ? "Agency is on" : "Agency: one account for your clients' pages") },
+  staff: {
+    label: "Staff",
+    detail: (_, me) =>
+      me.account.staffFor.length && !me.account.staffLimit && !me.account.staffCount
+        ? `On ${me.account.staffFor.map((a) => a.email).join(", ")}'s staff`
+        : "People who help run every page you run",
+  },
   account: { label: "Account", detail: (_, me) => (me.passkeys.count ? `${me.user.email} · ${me.passkeys.count === 1 ? "1 passkey" : `${me.passkeys.count} passkeys`}` : me.user.email) },
 };
 
 const GROUPS: { title: string; rows: SettingsRow[] }[] = [
-  { title: "This page", rows: ["handle", "verified", "people", "passkeys", "seo", "redirect", "private", "selling"] },
+  { title: "This page", rows: ["handle", "domain", "verified", "people", "usage", "passkeys", "seo", "redirect", "private", "selling"] },
   { title: "Links and tracking", rows: ["utm", "tracking", "affiliates"] },
-  { title: "People and AI", rows: ["ai"] },
-  { title: "Move and account", rows: ["import", "account"] },
+  { title: "AI, apps and webhooks", rows: ["ai", "apps", "api", "webhooks"] },
+  { title: "Move and account", rows: ["import", "plan", "staff", "account"] },
 ];
 
 /** Settings: a grouped list; each row opens its own screen at /edit/settings/<row>. */
@@ -53,9 +77,31 @@ export function Settings({ page, mutate, apply, route, me, onLogout, onMeChange,
   const store = useStore();
   // Editors change content and look; page-wide settings (and selling) are for the owner and admins.
   // "Require passkeys" also waits for passkeys to exist (migration 0010).
+  // Plan and Staff are the account's: Plan while Agency is sold here (or the account has it), Staff once the account
+  // can have staff, has some, or is on someone's staff.
+  const accountRow = (r: SettingsRow) =>
+    r === "plan" ? me.account.agencyOffered || me.account.agency : r === "staff" ? me.account.staffLimit > 0 || me.account.staffCount > 0 || me.account.staffFor.length > 0 : true;
   const shown = (r: SettingsRow) =>
-    (page.settings.ready || !NEEDS_SETTINGS.includes(r)) && (me.role !== "editor" || !NEEDS_SETTINGS.includes(r)) && (r !== "passkeys" || me.passkeys.ready) && settingsRowShown(r, access);
+    (page.settings.ready || !NEEDS_SETTINGS.includes(r)) &&
+    (me.role !== "editor" || !NEEDS_SETTINGS.includes(r)) &&
+    (r !== "passkeys" || me.passkeys.ready) &&
+    accountRow(r) &&
+    settingsRowShown(r, access);
   const row = route.row && shown(route.row) ? route.row : null;
+  // How many webhooks the page has, for the list's Webhooks row (owners and admins only see it).
+  const [webhooks, setWebhooks] = useState<number | null>(null);
+  const listShown = !row && shown("webhooks");
+  useEffect(() => {
+    if (!listShown) return;
+    api.webhooks().then((w) => setWebhooks(w.ready ? w.endpoints.length : null), () => setWebhooks(null));
+  }, [listShown, page.id]);
+  // The page's custom domain, for the list's Custom domain row (shown where domains are on, to owners and admins).
+  const [domain, setDomain] = useState<DomainState | null>(null);
+  const domainListed = !row && shown("domain");
+  useEffect(() => {
+    if (!domainListed) return;
+    api.domain().then(setDomain, () => setDomain(null));
+  }, [domainListed, page.id]);
   const groups = GROUPS.map((g) => ({ ...g, rows: g.rows.filter(shown) })).filter((g) => g.rows.length);
   if (row) {
     return (
@@ -80,7 +126,9 @@ export function Settings({ page, mutate, apply, route, me, onLogout, onMeChange,
             </div>
           </Card>
         )}
+        {row === "domain" && <DomainScreen page={page} />}
         {row === "people" && <PeopleScreen page={page} selling={canManageStore(access)} />}
+        {row === "usage" && <UsageCard pageId={page.id} />}
         {row === "verified" && <VerifyScreen page={page} mutate={mutate} />}
         {row === "seo" && <SeoScreen page={page} mutate={mutate} />}
         {row === "redirect" && <RedirectScreen page={page} mutate={mutate} />}
@@ -90,8 +138,13 @@ export function Settings({ page, mutate, apply, route, me, onLogout, onMeChange,
         {row === "tracking" && <TrackingScreen page={page} mutate={mutate} />}
         {row === "affiliates" && <AffiliatesScreen page={page} mutate={mutate} />}
         {row === "ai" && <Connect page={page} store={access.storeEnabled} />}
+        {row === "apps" && <ConnectedAppsScreen />}
+        {row === "api" && <ApiKeysScreen />}
+        {row === "webhooks" && <WebhooksScreen pageId={page.id} />}
         {row === "import" && <ImportCard onImported={apply} />}
         {row === "passkeys" && <RequirePasskeyScreen me={me} onChange={(on) => onMeChange({ requirePasskey: on })} />}
+        {row === "plan" && <PlanScreen />}
+        {row === "staff" && <StaffScreen />}
         {row === "account" && <AccountScreen me={me} onLogout={onLogout} />}
       </div>
     );
@@ -116,7 +169,7 @@ export function Settings({ page, mutate, apply, route, me, onLogout, onMeChange,
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block text-[15px] font-semibold">{ROWS[r].label}</span>
-                    <span className="block truncate text-sm text-neutral-500">{ROWS[r].detail(page, me, store.state, host)}</span>
+                    <span className="block truncate text-sm text-neutral-500">{ROWS[r].detail(page, me, store.state, host, webhooks, domain)}</span>
                   </span>
                   <UiIcon name="chevronRight" className="size-4 shrink-0 text-neutral-400" />
                 </a>

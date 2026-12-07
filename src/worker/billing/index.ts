@@ -4,7 +4,8 @@
  * keeps the types and picks whatever implementation is there.
  *
  * One thing core still does with billing's data itself: a page's handover (services/members.ts) reads its pro_plans
- * row to refuse a handover while Pro is billing, and deletes an ended plan in the same D1 batch that changes the owner.
+ * and domain_plans rows to refuse a handover while either is billing, and deletes an ended one in the same D1 batch
+ * that changes the owner.
  * That delete has to land atomically with the new owner (the plan holds the old owner's customer, whose invoices and
  * card the portal would show), so it stays a statement in that batch rather than a call through PlatformBilling. Both
  * go by PRO_ENDED_STATUSES (types.ts), the statuses the implementation also treats as over.

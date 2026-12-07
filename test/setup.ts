@@ -43,6 +43,11 @@ setBookFetcher(async () => new Response("no network in tests", { status: 503 }))
 import { setConnectionFetcher } from "../src/worker/services/connections";
 setConnectionFetcher(async () => new Response("no network in tests", { status: 503 }));
 
+// Webhooks never touch the network unless a test answers them (test/fixtures/webhooks.ts).
+import { setWebhookFetcher } from "../src/worker/services/webhooks";
+import { noWebhookNetwork } from "./fixtures/webhooks";
+setWebhookFetcher(noWebhookNetwork);
+
 // Verified-badge checks never touch the network unless a test supplies pages.
 import { setVerifyFetcher } from "../src/worker/services/verify";
 setVerifyFetcher(async () => new Response("no network in tests", { status: 503 }));
@@ -78,3 +83,12 @@ setPublicOrigin({}, "https://stomp.test");
 // Scanned links never touch the network unless a test supplies pages (services/scan.ts).
 import { setScanFetcher } from "../src/worker/services/scan";
 setScanFetcher(async () => new Response("no network in tests", { status: 503 }));
+
+// Custom domains never reach Cloudflare or a DNS resolver: Cloudflare is down unless a test plays it
+// (test/fixtures/cloudflare.ts), and DNS answers nothing unless a test gives records (test/fixtures/dns.ts).
+import { setHostnamesFetch } from "../src/worker/services/hostnames";
+import { offlineCloudflareFetch } from "./fixtures/cloudflare";
+setHostnamesFetch(offlineCloudflareFetch);
+import { setDnsLookup } from "../src/worker/services/dns";
+import { fakeDns } from "./fixtures/dns";
+setDnsLookup(fakeDns());

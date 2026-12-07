@@ -2,23 +2,41 @@ import type { AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON
 import type { Verified, VerifyKind } from "../shared/verify";
 import type { AiPhotoStyle } from "../shared/aiPhoto";
 import type { KitPatch } from "../shared/kit";
-import type { ConnectionInput, ConnectionView } from "../shared/connections";
+import type { ConnectionInput, ConnectionOptions, ConnectionView } from "../shared/connections";
+import type { WebhookDeliveryView, WebhookEndpointView, WebhookEvent } from "../shared/webhooks";
 import type { BlockInputRequest, BlockPatchRequest, ProfileUpdate, SettingsPatch } from "../shared/schema";
 import type { CardStarterRequest } from "../shared/cardStarter";
 import type { ChurchStarterRequest, StarterResult } from "../shared/starters";
 import type { ContactDraft } from "../shared/contacts";
 import type { ThemePatch } from "../shared/themes";
+import type { DomainState } from "../shared/domains";
 import type { DiscountView } from "../worker/services/discounts";
 import type { ContactView } from "../worker/services/contacts";
 import type { PageView } from "../worker/services/pages";
-import type { ProStatus } from "../worker/billing";
+import type { PageUsage } from "../worker/services/planUsage";
+import type { AccountPlanView, AccountSummary } from "../worker/services/accountPlan";
+import type { PageRow } from "../worker/services/dashboard";
+import type { StaffList } from "../worker/services/staff";
+import type { ApiKeyView } from "../worker/services/apiKeys";
+import type { ConnectedApp } from "../worker/services/connectedApps";
+import type { ProReturnScreen, ProStatus } from "../worker/billing";
 import type { SaleView } from "../worker/services/sales";
 import type { SellerStatus } from "../worker/services/sellers";
 import type { SellingTerms } from "../worker/services/fees";
 import type { StoreSettings } from "../worker/services/storeSettings";
 import type { Stats } from "../worker/services/stats";
 
-export type { ContactView, DiscountView, PageView, SaleView, SellerStatus, Stats, StoreSettings };
+export type { ApiKeyView, ContactView, DiscountView, DomainState, PageUsage, PageView, SaleView, SellerStatus, Stats, StoreSettings };
+/** Settings → API keys: the person's keys, whether this sign-in used a passkey, and the pages a new key could reach. */
+export type ApiKeys = { ready: boolean; keys: ApiKeyView[]; passkeySession: boolean; pages: { id: string; handle: string; name: string; role: Role; requiresPasskey: boolean }[] };
+export type ApiKeyInput = { name: string; access: "read" | "write"; pages: "all" | string[] };
+/** Settings → Connected apps: the OAuth apps this person let in, and what any of them can do. */
+export type ConnectedApps = { apps: ConnectedApp[]; can: string };
+/**
+ * GET /api/page/webhooks: ready is false until webhooks can run (migration 0014 and INTEGRATIONS_KEY). limit is how many
+ * endpoints the plan allows; deliveries, what the page sent today of its daily number.
+ */
+export type WebhooksState = { ready: boolean; endpoints: WebhookEndpointView[]; limit: number; deliveries: { today: number; limit: number } };
 /** GET /api/page/contacts: every contact, newest first, and the tag new ones get today (until the end of the day). */
 export type ContactList = { contacts: ContactView[]; tag: { tag: string; until: number } | null };
 /** A contact as typed in the editor: "" leaves a field blank (or clears it, in an edit). */
@@ -51,7 +69,10 @@ export type Me = {
   passkeys: { ready: boolean; count: number };
   /** The page the editor opens requires passkeys. */
   requirePasskey: boolean;
+  /** The account's own plan and staff: Settings → Plan and Staff, and the new-page form. */
+  account: AccountSummary;
 };
+export type { AccountPlanView, AccountSummary, PageRow };
 /** Settings → Require passkeys, for the page's owner and admins. */
 export type RequirePasskeyState = {
   ready: boolean;
@@ -80,6 +101,8 @@ export type Config = {
   contact: string | null;
   /** The site's sentence for the sign-in screen (options.ts pitch.signInNote), or null. */
   signInNote: string | null;
+  /** Pages can have their own domains here (Settings → Custom domain). */
+  customDomains: boolean;
 };
 export type VisitorMessage = { id: string; fromName: string; fromEmail: string; message: string; via: "web" | "mcp"; createdAt: number };
 export type Visitors = { subscribers: { confirmed: number; pending: number }; messages: VisitorMessage[] };
@@ -104,6 +127,14 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Where the editor really lives, when a request reached a page's own domain instead (the domain answers the editor's
+ * API with 421 wrong_host and the site's /edit): the editor opened there by mistake moves to that address.
+ */
+export function wrongHostUrl(status: number, data: { error?: string; url?: string }): string | null {
+  return status === 421 && data.error === "wrong_host" && typeof data.url === "string" && /^https:\/\//.test(data.url) ? data.url : null;
+}
+
 async function request<T>(method: string, path: string, body?: unknown, raw?: { type: string; data: Blob | FormData }): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -112,7 +143,9 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: { 
     headers: raw ? (raw.type ? { "content-type": raw.type } : {}) : body !== undefined ? { "content-type": "application/json" } : {},
     body: raw ? raw.data : body !== undefined ? JSON.stringify(body) : undefined,
   });
-  const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+  const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string; url?: string };
+  const elsewhere = wrongHostUrl(res.status, data);
+  if (elsewhere) location.replace(elsewhere);
   if (!res.ok) throw new ApiError(res.status, data.error ?? "error", data.message ?? "Something went wrong.");
   return data as T;
 }
@@ -158,6 +191,11 @@ export const api = {
   passkeyOptions: (allow?: string[]) => request<{ challengeId: string; options: PublicKeyCredentialRequestOptionsJSON }>("POST", "/api/auth/passkey/options", { allow }),
   passkeySignIn: (challengeId: string, response: AuthenticationResponseJSON, next?: string) => request<{ ok: true; next: string }>("POST", "/api/auth/passkey", { challengeId, response, next }),
   passkeyAccount: () => request<PasskeyAccount>("GET", "/api/account/passkeys"),
+  apiKeys: () => request<ApiKeys>("GET", "/api/account/keys"),
+  connectedApps: () => request<ConnectedApps>("GET", "/api/account/apps"),
+  disconnectApp: (clientId: string) => request<{ removedWebhooks: number }>("DELETE", `/api/account/apps/${encodeURIComponent(clientId)}`),
+  createApiKey: (input: ApiKeyInput) => request<{ key: ApiKeyView; secret: string }>("POST", "/api/account/keys", input),
+  revokeApiKey: (id: string) => request<{ ok: true }>("DELETE", `/api/account/keys/${encodeURIComponent(id)}`),
   passkeyRegisterOptions: () => request<{ challengeId: string; options: PublicKeyCredentialCreationOptionsJSON }>("POST", "/api/account/passkeys/options"),
   addPasskey: (challengeId: string, response: RegistrationResponseJSON) => request<PasskeyAccount & { added: string }>("POST", "/api/account/passkeys", { challengeId, response }),
   removePasskey: (id: string) => request<PasskeyAccount>("DELETE", `/api/account/passkeys/${encodeURIComponent(id)}`),
@@ -165,7 +203,24 @@ export const api = {
   setRequirePasskey: (on: boolean) => request<RequirePasskeyState>("PUT", "/api/page/settings/passkeys", { on }),
   logout: () => request<{ ok: true }>("POST", "/api/auth/logout"),
   handleAvailable: (h: string) => request<{ available: boolean; reason?: string }>("GET", `/api/handle-available?h=${encodeURIComponent(h)}`),
-  createPage: (handle: string) => request<PageView>("POST", "/api/page", { handle }),
+  /** A new page: the person's own, or (Agency staff) one owned by an account they're staff for. */
+  createPage: (handle: string, forAccount?: string) => request<PageView>("POST", "/api/page", { handle, ...(forAccount ? { forAccount } : {}) }),
+  /** The account's own plan (Agency): what it costs, its client pages and today's shared pools. */
+  accountPlan: () => request<AccountPlanView>("GET", "/api/account/plan"),
+  agencyCheckout: () => request<{ url: string }>("POST", "/api/account/plan/checkout"),
+  agencyPortal: () => request<{ url: string }>("POST", "/api/account/plan/portal"),
+  // Settings → Custom domain (services/domains.ts).
+  domain: () => request<DomainState>("GET", "/api/page/domain"),
+  connectDomain: (hostname: string) => request<DomainState>("PUT", "/api/page/domain", { hostname }),
+  removeDomain: () => request<DomainState>("DELETE", "/api/page/domain"),
+  domainPlanCheckout: () => request<{ url: string }>("POST", "/api/page/domain/plan/checkout"),
+  domainPlanPortal: () => request<{ url: string }>("POST", "/api/page/domain/plan/portal"),
+  /** The account's staff and pending staff invites, its number, and the accounts this person is staff for. */
+  staff: () => request<StaffList & { limit: number; staffFor: { accountId: string; email: string; since: number }[] }>("GET", "/api/account/staff"),
+  inviteStaff: (email: string) => request<{ devLink?: string }>("POST", "/api/account/staff", { email }),
+  removeStaff: (userId: string) => request<{ ok: true }>("DELETE", `/api/account/staff/${encodeURIComponent(userId)}`),
+  revokeStaffInvite: (id: string) => request<{ ok: true }>("DELETE", `/api/account/staff/invites/${encodeURIComponent(id)}`),
+  leaveAgency: (accountId: string) => request<{ ok: true }>("POST", "/api/account/staff/leave", { accountId }),
   updateProfile: (patch: ProfileUpdate) => request<PageView>("PATCH", "/api/page/profile", patch),
   setTheme: (patch: ThemePatch) => request<PageView>("PUT", "/api/page/theme", patch),
   setBadge: (show: boolean) => request<PageView>("PUT", "/api/page/badge", { show }),
@@ -208,6 +263,8 @@ export const api = {
   makeAiPhoto: (input: { style: AiPhotoStyle; description?: string }) => request<{ key: string; url: string; left: number }>("POST", "/api/page/avatar/ai", input),
   useAvatar: (key: string) => request<PageView>("POST", "/api/page/avatar/use", { key }),
   switchPage: (pageId: string) => request<{ ok: true }>("POST", "/api/pages/active", { pageId }),
+  /** All my pages: every page this person manages, with its numbers. */
+  allPages: () => request<{ pages: PageRow[] }>("GET", "/api/pages"),
   people: () =>
     request<{
       role: Role;
@@ -216,6 +273,8 @@ export const api = {
       invites: { id: string; email: string; role: "editor" | "admin"; expiresAt: number }[];
       /** The owner's offer to hand the page over, while it waits (shown to the owner and admins). */
       handover: { id: string; email: string; expiresAt: number } | null;
+      /** Agency staff who reach the page through an account on it: shown, not changed, here. */
+      staff: { email: string; via: string }[];
       activity: { email: string; action: string; at: number }[];
     }>("GET", "/api/page/people"),
   /** Offers the page to a new owner by email (the owner only); the old owner stays on as an admin once they accept. */
@@ -226,10 +285,20 @@ export const api = {
   removePerson: (userId: string) => request<{ ok: true }>("DELETE", `/api/page/people/${encodeURIComponent(userId)}`),
   cancelInvite: (id: string) => request<{ ok: true }>("DELETE", `/api/page/invites/${encodeURIComponent(id)}`),
   updateKit: (patch: KitPatch) => request<PageView>("PATCH", "/api/page/kit", patch),
-  connections: () => request<{ ready: boolean; connections: ConnectionView[] }>("GET", "/api/page/connections"),
+  connections: () => request<{ ready: boolean; connections: ConnectionView[]; removed: ConnectionView[]; limit: number; counted: number; contactsReady: boolean }>("GET", "/api/page/connections"),
+  restoreConnection: (id: string) => request<ConnectionView>("POST", `/api/page/connections/${encodeURIComponent(id)}/restore`),
+  updateConnection: (id: string, patch: ConnectionOptions) => request<ConnectionView>("PATCH", `/api/page/connections/${encodeURIComponent(id)}`, patch),
+  usage: () => request<PageUsage>("GET", "/api/page/usage"),
   addConnection: (input: ConnectionInput) => request<{ connection: ConnectionView; signingSecret?: string }>("POST", "/api/page/connections", input),
   testConnection: (id: string) => request<ConnectionView>("POST", `/api/page/connections/${encodeURIComponent(id)}/test`),
-  removeConnection: (id: string) => request<{ ok: true }>("DELETE", `/api/page/connections/${encodeURIComponent(id)}`),
+  removeConnection: (id: string) => request<{ ok: true; removedFrom?: "page" | "everywhere" }>("DELETE", `/api/page/connections/${encodeURIComponent(id)}`),
+  sendAll: (id: string) => request<ConnectionView>("POST", `/api/page/connections/${encodeURIComponent(id)}/send-all`),
+  webhooks: () => request<WebhooksState>("GET", "/api/page/webhooks"),
+  addWebhook: (input: { url: string; events: WebhookEvent[] }) => request<{ endpoint: WebhookEndpointView; signingSecret: string }>("POST", "/api/page/webhooks", input),
+  updateWebhook: (id: string, patch: { events?: WebhookEvent[]; paused?: false }) => request<WebhookEndpointView>("PATCH", `/api/page/webhooks/${encodeURIComponent(id)}`, patch),
+  removeWebhook: (id: string) => request<{ ok: true }>("DELETE", `/api/page/webhooks/${encodeURIComponent(id)}`),
+  testWebhook: (id: string) => request<WebhookDeliveryView>("POST", `/api/page/webhooks/${encodeURIComponent(id)}/test`),
+  webhookDeliveries: (id: string) => request<{ deliveries: WebhookDeliveryView[] }>("GET", `/api/page/webhooks/${encodeURIComponent(id)}/deliveries`),
   updateSettings: (patch: SettingsPatch) => request<PageView>("PATCH", "/api/page/settings", patch),
   uploadShareImage: (blob: Blob) => request<PageView>("POST", "/api/page/share-image", undefined, { type: blob.type, data: blob }),
   removeShareImage: () => request<PageView>("DELETE", "/api/page/share-image"),
@@ -288,7 +357,8 @@ export const api = {
   markShipped: (id: string, note: string) => request<{ order: SaleView; emailed: boolean }>("POST", `/api/page/store/orders/${encodeURIComponent(id)}/shipped`, note.trim() ? { note: note.trim() } : {}),
   /** Same-origin, so the page's cookie goes with it; the server answers with an attachment. */
   evidenceUrl: (id: string) => `/api/page/store/orders/${encodeURIComponent(id)}/evidence`,
-  proCheckout: () => request<{ url: string }>("POST", "/api/page/store/pro/checkout"),
+  /** Stripe's checkout for Pro, coming back to the settings screen it was started from (selling unless said). */
+  proCheckout: (back?: ProReturnScreen) => request<{ url: string }>("POST", "/api/page/store/pro/checkout", back ? { back } : undefined),
   proPortal: () => request<{ url: string }>("POST", "/api/page/store/pro/portal"),
   removeProductFile: (blockId: string, fileId: string) => request<PageView>("DELETE", `/api/page/blocks/${encodeURIComponent(blockId)}/files/${encodeURIComponent(fileId)}`),
 };

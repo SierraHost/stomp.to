@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { randomToken, sha256Hex } from "../auth/crypto";
 import { type Db, getDb, newId } from "../db/client";
@@ -9,8 +9,13 @@ import { ServiceError } from "../errors";
 import { later } from "../later";
 import { emailHtml, oneLine, sendMail } from "./mail";
 import type { PageView } from "./pages";
+import { olderThan, type PageQuery, pageOf, type Paged, parseCursor } from "./paging";
 import { checkedLine, recheckProducts, type Reported, reportedProducts } from "./takedowns";
 import { CAPS, takeUsage } from "./usage";
+import { messageData, unsubscribedData } from "./webhookData";
+import { queueContact } from "./connections";
+import { emitEvent } from "./webhooks";
+import { linkOrigin } from "../origin";
 
 export type Via = "web" | "mcp";
 
@@ -49,6 +54,8 @@ export async function subscribe(
   origin: string,
   phoneInput?: { dialCode: string; number: string; consent: boolean },
 ): Promise<{ devLink?: string }> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   if (!page.allowSubscribe) throw new ServiceError("not_found", `${name(page)} isn't taking subscribers.`);
   const email = emailSchema.parse(rawEmail);
   // A phone number is optional, only asked for when the owner turned it on, and needs the consent box.
@@ -127,20 +134,26 @@ export async function confirmSubscription(db: Db, token: string): Promise<TokenT
   return { ...target, status: "confirmed", justConfirmed: target.status === "pending" };
 }
 
-export async function removeSubscription(db: Db, token: string): Promise<TokenTarget> {
+/** Removes a subscription (the email's remove link). A confirmed subscriber leaving is sent to the page's webhooks. */
+export async function removeSubscription(env: Env, token: string): Promise<TokenTarget> {
+  const db = getDb(env.DB);
   const target = await peekSubscription(db, token);
   if (!target) throw new ServiceError("invalid_token");
+  const leaving = target.status === "confirmed" ? await db.query.subscribers.findFirst({ columns: { id: true, email: true, pageId: true }, where: eq(subscribers.id, target.id) }) : undefined;
   try {
     await db.delete(subscriberPhones).where(eq(subscriberPhones.subscriberId, target.id));
   } catch (e) {
     if (!/no such table/i.test(String((e as { cause?: unknown })?.cause ?? e))) throw e;
   }
   await db.delete(subscribers).where(eq(subscribers.id, target.id));
+  if (leaving) await emitEvent(env, leaving.pageId, "subscriber.unsubscribed", async () => unsubscribedData(leaving, Date.now()));
   return target;
 }
 
 /** Stores a visitor's message and emails it to the page owner, with Reply-To set to the visitor. */
 export async function sendMessage(env: Env, page: PageView, input: MessageInput, via: Via, origin: string): Promise<void> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   if (!page.allowMessages) throw new ServiceError("not_found", `${name(page)} isn't taking messages.`);
   const msg = messageInputSchema.parse(input);
   const db = getDb(env.DB);
@@ -152,7 +165,10 @@ export async function sendMessage(env: Env, page: PageView, input: MessageInput,
   if (!allowed) throw new ServiceError("rate_limited", "This page has had a lot of messages today. Try again tomorrow.");
   if (!owner) throw new ServiceError("not_found");
   const fromName = oneLine(msg.fromName, 80);
-  await db.insert(messages).values({ id: newId(), pageId: page.id, fromName, fromEmail: msg.fromEmail, body: msg.message, via, createdAt: Date.now() });
+  const row = { id: newId(), pageId: page.id, fromName, fromEmail: msg.fromEmail, body: msg.message, via, createdAt: Date.now() };
+  await db.insert(messages).values(row);
+  await emitEvent(env, page.id, "message.received", async () => messageData(row));
+  await queueContact(env, page.id, { what: "messages", email: row.fromEmail, name: row.fromName });
 
   const how = via === "mcp" ? `${fromName}'s AI assistant sent this through your page's MCP server.` : `${fromName} sent this from your page.`;
   const off = `Turn messages off any time in your editor: ${origin}/edit`;
@@ -181,6 +197,8 @@ export async function sendMessage(env: Env, page: PageView, input: MessageInput,
  * starts it in the request's waitUntil; without it, it runs here), and hello@ gets a second email with what it found.
  */
 export async function fileReport(env: Env, raw: z.input<typeof reportInputSchema>, origin: string, defer?: (start: () => Promise<unknown>) => void): Promise<void> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const { product, ...report } = reportInputSchema.parse(raw);
   const db = getDb(env.DB);
   if (!(await takeUsage(db, "reports", CAPS.reportsTotal))) throw new ServiceError("rate_limited");
@@ -244,15 +262,70 @@ export async function listSubscribers(db: Db, pageId: string) {
   return rows.map(({ id, ...r }) => ({ ...r, phone: phones.get(id)?.phone ?? null, smsConsentAt: phones.get(id)?.consentedAt ?? null }));
 }
 
-/** Phone numbers by subscriber; empty before migration 0004 has run. */
-async function phonesFor(db: Db, pageId: string): Promise<Map<string, { phone: string; consentedAt: number }>> {
+/** Phone numbers by subscriber (all of the page's, or just these subscribers'); empty before migration 0004 has run. */
+async function phonesFor(db: Db, pageId: string, ids?: string[]): Promise<Map<string, { phone: string; consentedAt: number }>> {
+  if (ids && !ids.length) return new Map();
   try {
-    const rows = await db.select().from(subscriberPhones).where(eq(subscriberPhones.pageId, pageId));
+    const rows = await db
+      .select()
+      .from(subscriberPhones)
+      .where(and(eq(subscriberPhones.pageId, pageId), ids ? inArray(subscriberPhones.subscriberId, ids) : undefined));
     return new Map(rows.map((r) => [r.subscriberId, { phone: r.phone, consentedAt: r.consentedAt }]));
   } catch (e) {
     if (/no such table/i.test(String((e as { cause?: unknown })?.cause ?? e))) return new Map();
     throw e;
   }
+}
+
+/** A subscriber as the REST API lists them. `source` is where they signed up: the page ("web") or a visitor's AI ("ai"). */
+export type SubscriberView = {
+  id: string;
+  email: string;
+  status: "pending" | "confirmed";
+  source: "web" | "ai";
+  phone: string | null;
+  smsConsentAt: number | null;
+  createdAt: number;
+  confirmedAt: number | null;
+};
+
+/** A page's subscribers, newest first, a page at a time (services/paging.ts), optionally only pending or confirmed ones. */
+export async function pageSubscribers(db: Db, pageId: string, q: Partial<PageQuery> & { status?: "pending" | "confirmed" }): Promise<Paged<SubscriberView>> {
+  const limit = q.limit ?? 50;
+  const after = parseCursor(q.cursor, "subscribers");
+  const rows = await db
+    .select({ id: subscribers.id, email: subscribers.email, status: subscribers.status, via: subscribers.via, createdAt: subscribers.createdAt, confirmedAt: subscribers.confirmedAt })
+    .from(subscribers)
+    .where(and(eq(subscribers.pageId, pageId), q.status ? eq(subscribers.status, q.status) : undefined, olderThan(subscribers.createdAt, subscribers.id, after)))
+    .orderBy(desc(subscribers.createdAt), desc(subscribers.id))
+    .limit(limit + 1);
+  const phones = await phonesFor(db, pageId, rows.slice(0, limit).map((r) => r.id));
+  return pageOf(rows, limit, (r) => ({
+    id: r.id,
+    email: r.email,
+    status: r.status,
+    source: r.via === "mcp" ? "ai" : "web",
+    phone: phones.get(r.id)?.phone ?? null,
+    smsConsentAt: phones.get(r.id)?.consentedAt ?? null,
+    createdAt: r.createdAt,
+    confirmedAt: r.confirmedAt,
+  }));
+}
+
+/** A visitor's message as the REST API lists them; `source` is where it was sent from, the page or a visitor's AI. */
+export type MessageView = { id: string; fromName: string; fromEmail: string; message: string; source: "web" | "ai"; createdAt: number };
+
+/** A page's messages, newest first, a page at a time. */
+export async function pageMessages(db: Db, pageId: string, q: Partial<PageQuery>): Promise<Paged<MessageView>> {
+  const limit = q.limit ?? 50;
+  const after = parseCursor(q.cursor, "messages");
+  const rows = await db
+    .select({ id: messages.id, fromName: messages.fromName, fromEmail: messages.fromEmail, message: messages.body, via: messages.via, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.pageId, pageId), olderThan(messages.createdAt, messages.id, after)))
+    .orderBy(desc(messages.createdAt), desc(messages.id))
+    .limit(limit + 1);
+  return pageOf(rows, limit, ({ via, ...m }) => ({ ...m, source: via === "mcp" ? "ai" : "web" }));
 }
 
 export async function listMessages(db: Db, pageId: string, limit = 20) {

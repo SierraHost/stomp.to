@@ -13,6 +13,7 @@ import { oauthRoutes } from "./routes/oauth";
 import { publicMcpRoutes } from "./routes/mcp-public";
 import { publicRoutes } from "./routes/public";
 import { stripeRoutes } from "./routes/stripe";
+import { apiV1Routes } from "./routes/v1";
 
 /**
  * The Hono app: the editor API, sign-in, OAuth, the MCP servers' routes and the public pages. A site's options
@@ -41,6 +42,9 @@ export function createApp(site: SiteOptions = {}) {
     c.set("site", site);
     await withSiteRules(rules, next);
   });
+  // The REST API (routes/v1/) comes first: it takes a bearer token and never a cookie, so the CSRF check below, which
+  // would refuse a script's DELETE that sends no content type, isn't for it.
+  app.route("/", apiV1Routes);
   // Backstop to SameSite=Lax cookies: form-encoded or text/plain API writes must come from our own origin.
   app.use("/api/*", csrf());
   app.get("/api/health", (c) => c.json({ ok: true }));

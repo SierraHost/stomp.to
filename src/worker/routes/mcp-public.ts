@@ -9,13 +9,15 @@ import { handleMcp, methodNotAllowed, preflight, withCors } from "../mcp/transpo
 import { getPageByHandle } from "../services/pages";
 import { remindMe } from "../services/releases";
 import { sendMessage, subscribe } from "../services/visitors";
+import { originOf } from "./respond";
 
 export const publicMcpRoutes = new Hono<AppEnv>().all("/:handle/mcp", async (c) => {
   if (c.req.method === "OPTIONS") return preflight();
   if (c.req.method !== "POST") return methodNotAllowed();
   const page = await getPageByHandle(getDb(c.env.DB), c.req.param("handle"));
   if (!page) return withCors(Response.json({ error: "not_found", message: "No stomp.to page has that handle." }, { status: 404 }));
-  const origin = new URL(c.req.url).origin;
+  // The site's address, also when the request came through the page's own domain (its emails link to the site).
+  const origin = originOf(c);
   // A private page tells visitors' AI only its name and that it's private.
   const visible = page.settings.private ? privateView(page) : page;
   const limited = async () => {

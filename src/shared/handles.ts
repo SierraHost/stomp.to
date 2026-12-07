@@ -2,7 +2,10 @@ import { blockedHandleReason } from "./moderation";
 
 /** Handles become the page URL: stomp.to/{handle}. The reserved list and content rules live in moderation.ts. */
 
-/** Pages one account may own (each has its own handle). The Terms forbid making pages in bulk; this enforces it. */
+/**
+ * Pages one account may own (each has its own handle) with PLAN_LIMITS unset; the number in force is the free plan's
+ * pagesOwned (services/plans.ts). The Terms forbid making pages in bulk; this enforces it.
+ */
 export const MAX_OWNED_PAGES = 25;
 
 export function normalizeHandle(raw: string): string {

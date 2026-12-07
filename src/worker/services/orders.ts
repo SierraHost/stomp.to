@@ -30,6 +30,9 @@ import { orderByIntent, orderBySession, type OrderRow, type OrderSnapshot, type 
 import { sendMail } from "./mail";
 import { DELIVERY_HOLD_MS, MAIL_ALLOWED, pageClosedMail, RETRY_DUE, retryDue, sellerName, sendDelivery } from "./orderMail";
 import { storeRead } from "./store";
+import { orderData } from "./webhookData";
+import { emitEvent } from "./webhooks";
+import { linkOrigin } from "../origin";
 
 /** How long buyers keep their downloads once the seller's page is gone. */
 export const KEEP_MS = 365 * 86_400_000;
@@ -48,9 +51,15 @@ function deliver(env: Env, orderId: string, w: AfterWork) {
  */
 export async function finishSession(env: Env, sessionId: string, w: AfterWork): Promise<OrderRow | null> {
   const recorded = await recordPaidSession(env, sessionId);
-  if (recorded?.transitioned && recorded.order.status === "paid") deliver(env, recorded.order.id, w);
+  if (recorded?.transitioned && recorded.order.status === "paid") {
+    deliver(env, recorded.order.id, w);
+    await toldPaid(env, recorded.order);
+  }
   return recorded?.order ?? null;
 }
+
+/** A newly recorded paid sale, to the page's webhooks: once, from whichever path recorded it. */
+const toldPaid = (env: Env, order: OrderRow) => (order.pageId ? emitEvent(env, order.pageId, "order.paid", async () => orderData(order)) : Promise.resolve());
 
 /**
  * Handles a verified event from a seller's account. Throws ServiceError("not_ready") when the provider couldn't be
@@ -116,8 +125,11 @@ async function orderForPayment(env: Env, payments: SellerPayments, account: stri
 }
 
 /** After a refund or dispute recorded the sale: the delivery email, if the order is still paid once it's applied. */
-function deliverIfRecorded(env: Env, found: Found, w: AfterWork) {
-  if (found.recorded?.transitioned) deliver(env, found.order.id, w);
+async function deliverIfRecorded(env: Env, found: Found, w: AfterWork) {
+  if (!found.recorded?.transitioned) return;
+  deliver(env, found.order.id, w);
+  // As it was recorded: paid (a sale outside the US was refunded on the spot, and never paid).
+  if (found.recorded.order.status === "paid") await toldPaid(env, found.recorded.order);
 }
 
 const noteCharge = (env: Env, orderId: string, chargeId: string | null) =>
@@ -176,7 +188,15 @@ async function settle(env: Env, payments: SellerPayments, account: string, charg
       const target = status === "lost" ? order.feeCents : Math.round((order.feeCents * charge.refundedCents) / charge.amountCents);
       await refundFee(payments, charge.feeId, target);
     }
-    deliverIfRecorded(env, found, w);
+    await deliverIfRecorded(env, found, w);
+    // More of it refunded: to the page's webhooks, each time. Not the automatic refund of a sale outside the US.
+    const snap = JSON.parse(order.productJson) as OrderSnapshot;
+    if (!unchanged && charge.refundedCents > was && !snap.refundedOutsideUs && order.pageId) {
+      await emitEvent(env, order.pageId, "order.refunded", async () => {
+        const now = await db.select().from(orders).where(eq(orders.id, order.id)).get();
+        return now ? orderData(now) : null;
+      });
+    }
     return;
   }
 }
@@ -198,6 +218,8 @@ async function refundFee(payments: SellerPayments, feeId: string | null, targetC
  * never told.
  */
 export async function keepOrdersForPage(env: Env, pageId: string, origin: string): Promise<{ orders: number; emailed: number }> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const keepUntil = Date.now() + KEEP_MS;
   const { results } = await env.DB.prepare("UPDATE orders SET keep_until = ? WHERE page_id = ? AND keep_until IS NULL RETURNING buyer_email, status")
     .bind(keepUntil, pageId)

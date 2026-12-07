@@ -14,3 +14,9 @@ condition = "AND"
 paths = ['''^src/worker/auth/passkeys\.ts$''']
 regexTarget = "match"
 regexes = ['''"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"''']
+
+[[rules]]
+id = "stomp-api-key"
+description = "A stomp.to REST API key (services/apiKeys.ts): stomp_sk_ and 43 base64url characters. Docs use $STOMP_API_KEY."
+regex = '''stomp_sk_[A-Za-z0-9_-]{43}'''
+keywords = ["stomp_sk_"]

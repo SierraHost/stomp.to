@@ -10,6 +10,7 @@ import { orderFiles, orders, pages } from "../db/schema";
 import type { Env } from "../env";
 import type { OrderRow, OrderSnapshot } from "./checkout";
 import { emailHtml, type Mail, oneLine, sendMail } from "./mail";
+import { linkOrigin } from "../origin";
 
 /** Where every purchase of an email address is listed (the purchases library). */
 export const purchasesUrl = (origin: string) => `${origin}/purchases`;
@@ -113,6 +114,8 @@ const markDelivered = (env: Env, orderId: string) => env.DB.prepare("UPDATE orde
  * finished) is left to the hourly sweep, which tries it again on the backoff in RETRY_DUE. False when nothing was sent.
  */
 export async function sendDelivery(env: Env, orderId: string, origin: string, now = Date.now()): Promise<boolean> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const order = await env.DB.prepare(
     `UPDATE orders SET delivery_tried_at = ? WHERE id = ? AND status = 'paid' AND buyer_email <> '' AND delivered_at IS NULL AND ${MAIL_ALLOWED} AND ${RETRY_DUE} RETURNING id`,
   )
@@ -131,6 +134,8 @@ export async function sendDelivery(env: Env, orderId: string, origin: string, no
  * first time it goes, it counts as delivered). False when nothing was sent.
  */
 export async function sendDeliveryAgain(env: Env, order: OrderRow, origin: string): Promise<boolean> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   if (order.status !== "paid" || !order.buyerEmail) return false;
   const sent = await mailDelivery(env, order, origin);
   if (sent) await markDelivered(env, order.id);

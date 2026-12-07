@@ -10,8 +10,9 @@ import { normalizeHandle, validateHandle } from "../../shared/handles";
 import { detectPlatform } from "../../shared/platforms";
 import { type BlockInput, type BlockPatch, type ContactLayout, LIMITS, POST_LAYOUTS, type PostLayout, type SettingsPatch, LINK_ANIMATIONS, type LinkAnimation, type LinkLayout, type ProfileUpdate } from "../../shared/schema";
 import { type ImageSize, resolveTheme, THEME_PRESETS, type Theme, withBackdrop, withHeaderImage } from "../../shared/themes";
-import { type Db, newId } from "../db/client";
+import { type Db, getDb, newId } from "../db/client";
 import { blocks, pages, socials } from "../db/schema";
+import type { Env } from "../env";
 import { ServiceError } from "../errors";
 import { later } from "../later";
 import { isLive } from "../../shared/blocks";
@@ -31,7 +32,9 @@ import { applyContactPatch, type ContactInput, contactLook, newContact, newConta
 import { pageUrlOf } from "../origin";
 import { repickShop, type ShopData, shopImageKeys, type ShopItemView, shopItemViews, type ShopLayout } from "./shops";
 import { applySettingsPatch, hashSecret, readSettings, type SettingsView, toSettingsView, writeSettings } from "./settings";
-import { canAdmin, MAX_OWNED_PAGES, MORE_PAGES_SOON, ownedPageCount, ownsOneOnly, type Role } from "./members";
+import { settingsAndDomain } from "./pageDomain";
+import { assertAccountRoom, canAdmin, logActivity, MAX_OWNED_PAGES, MORE_PAGES_SOON, ownedPageCount, ownsOneOnly, pagesCount, type Role } from "./members";
+import { staffAccountsOf } from "./staff";
 import {
   allFiles, applyProductPatch, deleteUnheldFiles, isTakenDown, keptFor, type KeptFor, newProductData, PRODUCT_CHANGED, type ProductContext, type ProductFields, productContext, productFields, productShown, TAKEN_DOWN_LOCKED, touchesProduct,
 } from "./products";
@@ -117,6 +120,11 @@ export type PageView = {
   /** Redirect, passcode, search and sharing, UTM tags. */
   settings: SettingsView;
   updatedAt: number;
+  /**
+   * The page's own live domain (services/domains.ts), its grace days included: "www.example.org", or null. Pages built
+   * by hand (examples, previews) may leave it out.
+   */
+  domain?: string | null;
 };
 
 type PageRow = typeof pages.$inferSelect;
@@ -302,15 +310,15 @@ const blockRowsOf = (db: Db, pageId: string) => db.select().from(blocks).where(e
 const toSocialView = (s: typeof socials.$inferSelect): SocialView => ({ id: s.id, platform: s.platform === "website" ? detectPlatform(s.url).id : s.platform, url: s.url });
 
 async function view(db: Db, page: PageRow): Promise<PageView> {
-  const [[socialRows, blockRows], settings] = await Promise.all([db.batch([socialRowsOf(db, page.id), blockRowsOf(db, page.id)]), readSettings(db, page.id)]);
-  return build(db, page, socialRows, blockRows, settings);
+  const [[socialRows, blockRows], { settings, domain }] = await Promise.all([db.batch([socialRowsOf(db, page.id), blockRowsOf(db, page.id)]), settingsAndDomain(db, page.id)]);
+  return build(db, page, socialRows, blockRows, settings, domain);
 }
 
 /**
  * The page from its rows. Callers read the settings beside their batch, not in it: that table may not exist yet (see
  * readSettings), and one failed read fails a whole batch. A page with products takes one more read, for their sales.
  */
-async function build(db: Db, page: PageRow, socialRows: (typeof socials.$inferSelect)[], blockRows: BlockRow[], settings: Awaited<ReturnType<typeof readSettings>>): Promise<PageView> {
+async function build(db: Db, page: PageRow, socialRows: (typeof socials.$inferSelect)[], blockRows: BlockRow[], settings: Awaited<ReturnType<typeof readSettings>>, domain: string | null): Promise<PageView> {
   const shownRows = blockRows.filter(editorShows);
   const products = await productContext(db, page.id, shownRows);
   return {
@@ -327,6 +335,7 @@ async function build(db: Db, page: PageRow, socialRows: (typeof socials.$inferSe
     blocks: shownRows.map((r) => toBlockView(r, products)),
     settings: toSettingsView(settings.stored, settings.ready),
     updatedAt: page.updatedAt,
+    domain,
   };
 }
 
@@ -376,9 +385,12 @@ export async function checkPagePasscode(db: Db, pageId: string, code: string): P
 
 export async function getPageById(db: Db, pageId: string): Promise<PageView> {
   // One trip: the page, its social icons and its blocks in one batch, its settings beside it.
-  const [[[page], socialRows, blockRows], settings] = await Promise.all([db.batch([pageRow(db, pageId), socialRowsOf(db, pageId), blockRowsOf(db, pageId)]), readSettings(db, pageId)]);
+  const [[[page], socialRows, blockRows], { settings, domain }] = await Promise.all([
+    db.batch([pageRow(db, pageId), socialRowsOf(db, pageId), blockRowsOf(db, pageId)]),
+    settingsAndDomain(db, pageId),
+  ]);
   if (!page) throw new ServiceError("not_found");
-  return build(db, page, socialRows, blockRows, settings);
+  return build(db, page, socialRows, blockRows, settings, domain);
 }
 
 /**
@@ -386,26 +398,26 @@ export async function getPageById(db: Db, pageId: string): Promise<PageView> {
  * trip. The settings read runs beside it: no change here touches them.
  */
 async function saveAndRead(db: Db, pageId: string, change: SQLiteUpdateSetSource<typeof pages>): Promise<PageView> {
-  const [[, [page], socialRows, blockRows], settings] = await Promise.all([
+  const [[, [page], socialRows, blockRows], { settings, domain }] = await Promise.all([
     db.batch([db.update(pages).set(change).where(eq(pages.id, pageId)), pageRow(db, pageId), socialRowsOf(db, pageId), blockRowsOf(db, pageId)]),
-    readSettings(db, pageId),
+    settingsAndDomain(db, pageId),
   ]);
   if (!page) throw new ServiceError("not_found");
-  return build(db, page, socialRows, blockRows, settings);
+  return build(db, page, socialRows, blockRows, settings, domain);
 }
 
 type Write = BatchItem<"sqlite">;
 
 /**
- * Runs `writes` and reads the page back after them in the same batch (the settings beside it), so saving and reading
+ * Runs `writes` and reads the page back after them in the same batch (the settings and domain beside it), so saving and reading
  * are one trip. Gives each write's result, and the page, built only when asked for (a write that lost its race
  * doesn't need it). A failed settings read fails only the page, so a caller can still tell the writes landed.
  */
 async function writeAndRead(db: Db, pageId: string, writes: [Write, ...Write[]]): Promise<{ results: unknown[]; page: () => Promise<PageView> }> {
   const [results, settings] = await Promise.all([
     db.batch([...writes, pageRow(db, pageId), socialRowsOf(db, pageId), blockRowsOf(db, pageId)] as [Write, ...Write[]]),
-    readSettings(db, pageId).then(
-      (read) => ({ read }),
+    settingsAndDomain(db, pageId).then(
+      ({ settings: read, domain }) => ({ read, domain }),
       (failed: unknown) => ({ failed }),
     ),
   ]);
@@ -415,7 +427,7 @@ async function writeAndRead(db: Db, pageId: string, writes: [Write, ...Write[]])
     page: async () => {
       if ("failed" in settings) throw settings.failed;
       if (!page) throw new ServiceError("not_found");
-      return build(db, page, socialRows, blockRows, settings.read);
+      return build(db, page, socialRows, blockRows, settings.read, settings.domain);
     },
   };
 }
@@ -462,12 +474,34 @@ export async function isHandleAvailable(db: Db, raw: string): Promise<{ availabl
   return taken ? { available: false, reason: "That handle is already taken." } : { available: true };
 }
 
-/** A new page for this person, who owns it. One account can own up to MAX_OWNED_PAGES (one until migration 0009). */
-export async function createPage(db: Db, userId: string, rawHandle: string): Promise<PageView> {
+/**
+ * A new page from the editor or an AI app, owned by the person making it, if their account has room for another page
+ * of its own (members.ts, assertAccountRoom: the free plan's pagesOwned, or Agency's client cap). Agency staff can
+ * make one for an account they're staff for (`forAccount`): that account owns it, and its room is what's checked.
+ */
+export async function newPage(env: Env, actorId: string, rawHandle: string, opts: { forAccount?: string } = {}): Promise<PageView> {
+  const check = validateHandle(normalizeHandle(rawHandle));
+  if (!check.ok) throw new ServiceError("handle_invalid", check.reason);
+  const db = getDb(env.DB);
+  const owner = opts.forAccount && opts.forAccount !== actorId ? opts.forAccount : actorId;
+  if (owner !== actorId && !(await staffAccountsOf(db, actorId)).some((a) => a.accountId === owner)) {
+    throw new ServiceError("unauthorized", "You can only make pages for an account whose staff you're on.");
+  }
+  await assertAccountRoom(env, owner, "own");
+  const page = await createPage(db, owner, rawHandle, Number.POSITIVE_INFINITY);
+  if (owner !== actorId) await logActivity(db, page.id, actorId, "made this page for a client");
+  return page;
+}
+
+/**
+ * A new page for this person, who owns it. One account can own up to `maxOwned` pages (one until migration 0009);
+ * newPage checks the account's room instead, and passes no number.
+ */
+export async function createPage(db: Db, userId: string, rawHandle: string, maxOwned = MAX_OWNED_PAGES): Promise<PageView> {
   const handle = normalizeHandle(rawHandle);
   const check = validateHandle(handle);
   if (!check.ok) throw new ServiceError("handle_invalid", check.reason);
-  if ((await ownedPageCount(db, userId)) >= MAX_OWNED_PAGES) throw new ServiceError("limit_reached", `An account can own up to ${MAX_OWNED_PAGES} pages.`);
+  if ((await ownedPageCount(db, userId)) >= maxOwned) throw new ServiceError("limit_reached", `An account can own up to ${pagesCount(maxOwned)}.`);
   if (await db.query.pages.findFirst({ columns: { id: true }, where: eq(pages.handle, handle) })) {
     throw new ServiceError("handle_taken");
   }
