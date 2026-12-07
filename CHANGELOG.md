@@ -107,6 +107,8 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
 
 ### Changed
 
+- The monthly refresh of throwaway email domains starts CI on its pull request by itself. You no longer close and
+  reopen the pull request to run the tests.
 - Migration 0017 adds `account_connections`, `connection_pages`, `connection_job_meta` and `connection_backfills`.
   Until it's applied, existing connections work as before and the new choices say they're almost ready.
 - A connection that sends only subscribers sends exactly the request it always did. Kit, beehiiv, Klaviyo, Flodesk,

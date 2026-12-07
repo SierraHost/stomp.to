@@ -43,6 +43,18 @@ shows where things live.
 6. Open a pull request. Say what changed and why, and add a line under **Unreleased** in
    [CHANGELOG.md](CHANGELOG.md) if people will notice the change.
 
+## Review
+
+Nothing reaches `main` without a pull request, and a pull request merges only when:
+
+- **CI passes:** the secret scan and the typecheck, tests and build.
+- **Every review comment is resolved.**
+- **A maintainer merges it.** Only [the maintainers](AUTHORS.md#maintainers) can merge, and `.github/CODEOWNERS` asks them
+  to review every change. A maintainer can merge their own pull request once CI passes.
+
+Bots open pull requests too: Dependabot for security updates, and a monthly job that refreshes the list of throwaway
+email domains. A maintainer reviews and merges those too.
+
 ## Conventions
 
 [CLAUDE.md](CLAUDE.md) has the conventions the code follows. It's written for AI coding agents, and it works just as
