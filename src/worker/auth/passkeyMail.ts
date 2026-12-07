@@ -11,7 +11,7 @@ import { type Db, getDb } from "../db/client";
 import { pages, users } from "../db/schema";
 import type { Env } from "../env";
 import { contactEmail, emailHtml, sendMail } from "../services/mail";
-import { hostOf } from "../origin";
+import { hostOf, linkOrigin } from "../origin";
 import { listPeople } from "../services/members";
 import { passkeyPages } from "./passkeys";
 
@@ -66,6 +66,8 @@ const pageName = async (db: Db, pageId: string, origin: string) => {
 
 /** "Require passkeys" was turned on or off: tells the page's owner and admins. Returns how many emails went. */
 export async function notifyRequirePasskeyChanged(env: Env, pageId: string, by: string, on: boolean, origin: string): Promise<number> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const db = getDb(env.DB);
   const name = await pageName(db, pageId, origin);
   let sent = 0;
@@ -84,6 +86,8 @@ export async function notifyRequirePasskeyChanged(env: Env, pageId: string, by: 
  * not the person themselves, who gets sendPasskeyAddedMail). Returns how many emails went.
  */
 export async function notifyFirstPasskey(env: Env, userId: string, origin: string): Promise<number> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const db = getDb(env.DB);
   const who = (await db.query.users.findFirst({ columns: { email: true }, where: eq(users.id, userId) }))?.email ?? "Someone";
   let sent = 0;

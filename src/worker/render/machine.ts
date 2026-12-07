@@ -9,7 +9,8 @@ import { publicTimes, timesEvents } from "../../shared/times";
 import type { PageView } from "../services/pages";
 import { withOrigin } from "../services/media";
 
-export const pageUrl = (page: PageView, origin: string) => `${origin}/${page.handle}`;
+/** A page's address: its own live domain (https://www.example.org) when it has one, else <origin>/<handle>. */
+export const pageUrl = (page: Pick<PageView, "handle" | "domain">, origin: string) => (page.domain ? `https://${page.domain}` : `${origin}/${page.handle}`);
 export const absoluteAvatar = (page: PageView, origin: string) => (page.avatarUrl ? withOrigin(page.avatarUrl, origin) : null);
 
 export type PublicProfile = ReturnType<typeof publicProfile>;

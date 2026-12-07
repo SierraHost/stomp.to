@@ -15,24 +15,38 @@ function go(e: React.MouseEvent, path: string) {
 
 const sectionLabel = (route: EditorRoute, page: string) => (route.section === "page" ? page : labelOf(route.section));
 
-/** The switcher's last option: claim a handle for another page (/edit/new). */
+/** The switcher's last options: claim a handle for another page (/edit/new), and every page with its numbers. */
 const NEW_PAGE = "new";
+const ALL_PAGES = "all";
+/** Past this many pages, the switcher is a button to All my pages instead of a long list. */
+const LIST_UP_TO = 5;
 
 /**
- * Which page the editor works on, and "New page…". On desktop it's always there; on phones only for people with
- * several pages (it takes the place of the section's name), and More has New page.
+ * Which page the editor works on, "All my pages…" (for people with several) and "New page…". On desktop it's always
+ * there; on phones only for people with several pages (it takes the place of the section's name), and More has New
+ * page. With more than five pages it's a button that opens All my pages.
  */
 function PageSwitcher({ me, page, className }: { me: Me; page: PageView; className?: string }) {
   const pages = me.pages.length ? me.pages : [{ id: page.id, handle: page.handle, name: page.displayName, role: me.role }];
+  const look = cx("h-9 truncate rounded-full bg-white px-3 text-base font-semibold shadow-sm ring-1 ring-black/5 lg:text-sm", className);
+  if (pages.length > LIST_UP_TO) {
+    return (
+      <button type="button" aria-label={`Page you're editing: @${page.handle}. All my pages`} onClick={() => navigate("/edit/pages")} className={cx(look, "inline-flex items-center gap-1")}>
+        <span className="truncate">@{page.handle}</span>
+        <UiIcon name="chevronRight" className="size-4 shrink-0 text-neutral-400" />
+      </button>
+    );
+  }
   return (
     <select
       aria-label="Page you're editing"
       value={page.id}
       onChange={(e) => {
         if (e.target.value === NEW_PAGE) navigate("/edit/new");
+        else if (e.target.value === ALL_PAGES) navigate("/edit/pages");
         else void api.switchPage(e.target.value).then(() => location.assign("/edit"));
       }}
-      className={cx("h-9 truncate rounded-full bg-white px-3 text-base font-semibold shadow-sm ring-1 ring-black/5 lg:text-sm", className)}
+      className={look}
     >
       {pages.map((p) => (
         <option key={p.id} value={p.id}>
@@ -40,6 +54,7 @@ function PageSwitcher({ me, page, className }: { me: Me; page: PageView; classNa
           {p.role === "owner" ? "" : ` (${p.role})`}
         </option>
       ))}
+      {pages.length > 1 && <option value={ALL_PAGES}>All my pages…</option>}
       <option value={NEW_PAGE}>+ New page…</option>
     </select>
   );

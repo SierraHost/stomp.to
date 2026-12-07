@@ -72,7 +72,10 @@ export function ShareCard({ page }: { page: PageView }) {
 
 /** The link, copy button and QR code downloads, without a card around them. */
 export function ShareContent({ page }: { page: PageView }) {
-  const url = `${location.origin}/${page.handle}`;
+  // The link to share is the page's own domain when it has one; QR codes keep the site's address, so printed codes
+  // still work if the domain ever stops.
+  const home = `${location.origin}/${page.handle}`;
+  const url = page.domain ? `https://${page.domain}` : home;
   const themeColor = page.theme.button.color;
   const colors = scansOnWhite(themeColor) && !QR_COLORS.includes(themeColor.toLowerCase()) ? [themeColor, ...QR_COLORS] : QR_COLORS;
   const [color, setColor] = useState(colors[0]!);
@@ -91,7 +94,7 @@ export function ShareContent({ page }: { page: PageView }) {
   const [qrFor, setQrFor] = useState<"page" | "contact">("page");
   const forContact = hasContact && qrFor === "contact";
   // The page code points at ?src=qr, so scans show in Stats; the address bar drops the marker after counting.
-  const qrText = forContact ? `${url}/contact.vcf?src=qr` : `${url}?src=qr`;
+  const qrText = forContact ? `${home}/contact.vcf?src=qr` : `${home}?src=qr`;
   const fileName = forContact ? `stomp-${page.handle}-contact-qr` : `stomp-${page.handle}-qr`;
   const { svg, size } = useMemo(() => qrSvg(qrText, color, withPhoto ? photo : null), [qrText, color, withPhoto, photo]);
   const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -111,7 +114,7 @@ export function ShareContent({ page }: { page: PageView }) {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-start">
-        <img src={svgUrl} alt={forContact ? "QR code that saves your contact card" : `QR code for ${url}`} className="size-36 shrink-0 rounded-2xl ring-1 ring-black/5" />
+        <img src={svgUrl} alt={forContact ? "QR code that saves your contact card" : `QR code for ${home}`} className="size-36 shrink-0 rounded-2xl ring-1 ring-black/5" />
         <div className="flex w-full min-w-0 flex-col gap-3">
           {hasContact && (
             <Segmented

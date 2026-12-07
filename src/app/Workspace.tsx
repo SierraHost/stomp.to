@@ -7,6 +7,7 @@ import { FullScreenPreview } from "./components/PhonePreview";
 import { Shell } from "./components/Shell";
 import { StoreProvider } from "./components/storeStatus";
 import { useToast } from "./components/ui";
+import { useConfig } from "./config";
 import { type Access, canManageStore, type EditorRoute, type Section } from "./nav";
 import { Audience } from "./routes/Audience";
 import { Design } from "./routes/Design";
@@ -51,7 +52,8 @@ export function Workspace({
   const toast = useToast();
   const [version, setVersion] = useState(0);
   const [previewOpen, setPreviewOpen] = useDrawerFlag("preview");
-  const access = useMemo<Access>(() => ({ storeEnabled, role: me.role }), [storeEnabled, me.role]);
+  const customDomains = useConfig()?.customDomains === true;
+  const access = useMemo<Access>(() => ({ storeEnabled, role: me.role, customDomains }), [storeEnabled, me.role, customDomains]);
   // While the store is off there's no trace of it: the server leaves products out, and so does the editor.
   const page = useMemo(() => (storeEnabled ? fullPage : { ...fullPage, blocks: fullPage.blocks.filter((b) => b.type !== "product") }), [fullPage, storeEnabled]);
 

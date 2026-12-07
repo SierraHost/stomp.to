@@ -22,3 +22,14 @@ export const mediaUrl = (key: string) => `${mediaBase}/${key}`;
 
 /** The stored file behind a link from mediaUrl, or null for anything else. */
 export const keyFromMediaUrl = (url: string) => (url.startsWith(`${mediaBase}/`) ? url.slice(mediaBase.length + 1) : null);
+
+/** MEDIA_URL's host ("media.stomp.to"), whatever DEV_MODE says, or null when it isn't an https address. */
+export function mediaBaseHost(env: Pick<Env, "MEDIA_URL">): string | null {
+  const custom = env.MEDIA_URL?.trim();
+  if (!custom || !/^https:\/\//i.test(custom)) return null;
+  try {
+    return new URL(custom).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}

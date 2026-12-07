@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, like, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { pages, usageCounters } from "../db/schema";
 
@@ -56,6 +56,8 @@ export const CAPS = {
   reportRechecksTotal: 10,
   /** Wrong sign-in codes from one IP address (auth/login.ts). High, because phone networks put many people on one IP. */
   wrongCodesPerIp: 100,
+  /** "Send everyone so far" runs a Mailchimp connection can start (services/backfill.ts): each one is two batches a chunk. */
+  sendAllsPerConnection: 3,
   /** Swap contacts: visitors sending their details to a page's owner. High, because conferences are busy. */
   swapsPerPage: 200,
   /**
@@ -77,25 +79,48 @@ export const CAPS = {
   scansTotal: 300,
   /** Scans that open an outside link (one each, however many redirects), per person, with or without AI. */
   scanFetchesPerUser: 200,
-  /** Not a daily cap: the most contacts one page keeps. */
-  contactsPerPage: 10_000,
+  /**
+   * Custom domains connected (services/domains.ts), per person: each one makes a custom hostname at Cloudflare, which
+   * is billed past the first 100.
+   */
+  domainConnectsPerUser: 10,
 } as const;
 
 /**
- * Counts one use of `key` today if it is still under `limit`. Atomic in D1: the increment only
- * happens while the count is below the limit, so concurrent requests can't overshoot.
+ * Counts one use of `key` in `window` (today, unless given) if it is still under `limit`, and gives the new count, or
+ * null when the limit is reached. Atomic in D1: the increment only happens while the count is below the limit, so
+ * concurrent requests can't overshoot.
  */
-export async function takeUsage(db: Db, key: string, limit: number): Promise<boolean> {
+export async function takeUsageCount(db: Db, key: string, limit: number, window = today()): Promise<number | null> {
   const rows = await db
     .insert(usageCounters)
-    .values({ key, day: today(), count: 1 })
+    .values({ key, day: window, count: 1 })
     .onConflictDoUpdate({
       target: [usageCounters.key, usageCounters.day],
       set: { count: sql`${usageCounters.count} + 1` },
       setWhere: sql`${usageCounters.count} < ${limit}`,
     })
     .returning({ count: usageCounters.count });
-  return rows.length > 0 && limit > 0;
+  return rows.length > 0 && limit > 0 ? rows[0]!.count : null;
+}
+
+/**
+ * Counts one use of `key` today if it is still under `limit`. Atomic in D1: the increment only
+ * happens while the count is below the limit, so concurrent requests can't overshoot.
+ */
+export async function takeUsage(db: Db, key: string, limit: number, window = today()): Promise<boolean> {
+  return (await takeUsageCount(db, key, limit, window)) !== null;
+}
+
+/**
+ * The `day` of a one-minute count, like "m:2026-12-06T10:00" (UTC): per-minute limits (the API's) keep their counts in
+ * usage_counters too, apart from the daily ones. pruneMinuteWindows clears the old ones.
+ */
+export const minuteWindow = (now = Date.now()) => `m:${new Date(now).toISOString().slice(0, 16)}`;
+
+/** Deletes the minute counts before the current minute (the daily job runs it); day counts and locks stay. */
+export async function pruneMinuteWindows(db: Db, now = Date.now()): Promise<void> {
+  await db.delete(usageCounters).where(and(like(usageCounters.day, "m:%"), lt(usageCounters.day, minuteWindow(now))));
 }
 
 /** The insert that counts one more `key` today, uncapped; run it alone or in a batch. */

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aiPhotosLeft } from "../../src/worker/services/aiPhoto";
 import { createPage } from "../../src/worker/services/pages";
-import { CAPS, takePageUsage, usageToday } from "../../src/worker/services/usage";
+import { DEFAULT_LIMITS } from "../../src/worker/services/plans";
+import { CAPS, minuteWindow, pruneMinuteWindows, takePageUsage, takeUsageCount, today, usageToday } from "../../src/worker/services/usage";
+import { newId } from "../../src/worker/db/client";
+import { env } from "cloudflare:test";
 import { db, makeUser, uniqueHandle } from "../helpers";
 
 describe("per-page caps, counted for the owner too", () => {
@@ -33,7 +36,41 @@ describe("per-page caps, counted for the owner too", () => {
 });
 
 describe("business card caps", () => {
-  it("has the daily caps for swaps, swap emails, scans and contacts", () => {
-    expect(CAPS).toMatchObject({ swapsPerPage: 200, swapEmailsPerPage: 10, swapEmailsTotal: 300, scansPerUser: 40, scansTotal: 300, contactsPerPage: 10_000 });
+  it("has the daily caps for swaps, swap emails and scans, and the plans' contacts a page", () => {
+    expect(CAPS).toMatchObject({ swapsPerPage: 200, swapEmailsPerPage: 10, swapEmailsTotal: 300, scansPerUser: 40, scansTotal: 300 });
+    // Contacts a page keeps is a plan limit now (services/plans.ts), the same by default.
+    expect(DEFAULT_LIMITS.free.contacts).toBe(10_000);
+  });
+});
+
+describe("counts in a window", () => {
+  it("say the new count, or null once the limit is reached", async () => {
+    const key = `count:${newId()}`;
+    expect(await takeUsageCount(db(), key, 2)).toBe(1);
+    expect(await takeUsageCount(db(), key, 2)).toBe(2);
+    expect(await takeUsageCount(db(), key, 2)).toBeNull();
+    expect(await usageToday(db(), key)).toBe(2);
+  });
+
+  it("keep a minute's count apart from the day's", async () => {
+    const key = `count:${newId()}`;
+    expect(minuteWindow(Date.UTC(2026, 11, 6, 10, 0, 59, 900))).toBe("m:2026-12-06T10:00");
+    expect(await takeUsageCount(db(), key, 5, "m:2026-12-06T10:00")).toBe(1);
+    expect(await takeUsageCount(db(), key, 5, "m:2026-12-06T10:00")).toBe(2);
+    expect(await takeUsageCount(db(), key, 5)).toBe(1);
+    expect(await usageToday(db(), key)).toBe(1);
+  });
+
+  it("drop old minute counts and nothing else", async () => {
+    const key = `prune:${newId()}`;
+    const now = Date.now();
+    const hourAgo = minuteWindow(now - 3_600_000);
+    const thisMinute = minuteWindow(now);
+    for (const day of [hourAgo, thisMinute, today(), "lock"]) {
+      await env.DB.prepare("INSERT INTO usage_counters (key, day, count) VALUES (?, ?, 1)").bind(key, day).run();
+    }
+    await pruneMinuteWindows(db(), now);
+    const left = (await env.DB.prepare("SELECT day FROM usage_counters WHERE key = ? ORDER BY day").bind(key).all<{ day: string }>()).results.map((r) => r.day);
+    expect(left.sort()).toEqual([thisMinute, today(), "lock"].sort());
   });
 });

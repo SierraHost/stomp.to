@@ -1,5 +1,6 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import type { SiteOptions } from "./options";
+import type { Credential } from "./services/credentials";
 
 export interface Env {
   /** Injected by @cloudflare/workers-oauth-provider. */
@@ -85,6 +86,60 @@ export interface Env {
    */
   PRO_MONTHLY_USD?: string;
   /**
+   * Agency's monthly price on the site's own Stripe account (public): one graduated price, the first
+   * AGENCY_INCLUDED_CLIENTS units for a flat AGENCY_MONTHLY_USD, then AGENCY_EXTRA_CLIENT_USD a unit; the
+   * subscription's quantity is the account's client pages. Unset: no Agency is sold (billing/stripe/agency.ts).
+   */
+  STRIPE_AGENCY_PRICE_ID?: string;
+  /** What Agency costs a month with up to AGENCY_INCLUDED_CLIENTS client pages, in US dollars ("20"; cents allowed, "9.50"). */
+  AGENCY_MONTHLY_USD?: string;
+  /** Client pages Agency's monthly price includes ("10"), a whole number from 1 up. */
+  AGENCY_INCLUDED_CLIENTS?: string;
+  /** What each client page past AGENCY_INCLUDED_CLIENTS adds a month, in US dollars ("2"; cents allowed, "0.75"). */
+  AGENCY_EXTRA_CLIENT_USD?: string;
+  /**
+   * Client pages an Agency account may have without asking ("100"), a whole number no lower than
+   * AGENCY_INCLUDED_CLIENTS. Raised for one account by hand (account_plans.max_clients). Agency is sold only with the
+   * price id, the portal configuration and all four AGENCY_ numbers set and valid.
+   */
+  AGENCY_MAX_CLIENTS?: string;
+  /**
+   * The domain plan's yearly price on the site's own Stripe account (public): it covers a custom domain on one page
+   * that has neither Pro nor Agency (services/domains.ts). Unset: no domain plan is sold (billing/stripe/domain.ts).
+   */
+  STRIPE_DOMAIN_PRICE_ID?: string;
+  /**
+   * What the domain plan costs a year, in US dollars ("15"; cents allowed), as the editor says it: the price
+   * STRIPE_DOMAIN_PRICE_ID names must match. Sold only with this, the price id and STRIPE_PORTAL_CONFIGURATION_ID set.
+   */
+  DOMAIN_YEARLY_USD?: string;
+  /**
+   * How much each plan allows (services/plans.ts), as JSON: {"free": {…}, "pro": {…}, "agency": {…}}, each with any of
+   * pagesOwned and pagesManaged (pages an account owns, and helps run without owning; per account), helpers (people
+   * besides the owner), connections and contacts (per page), apiCallsPerDay (REST API and AI-app calls a day, shared: a
+   * Pro page's own, or a person's across their pages without Pro; for Agency, per billed client page, shared by the
+   * account and its staff), apiCallsPerMinute (REST API calls a minute, per API key or OAuth app), webhookEndpoints and
+   * webhookDeliveriesPerDay (per page; deliveries past the day's number wait for midnight UTC; for Agency, deliveries
+   * are per billed client page, shared) and staff (Agency staff, per account). Unset, or for any number it leaves out or
+   * gets wrong: the built-in defaults, the same on free and Pro (25 pages, 1,000 managed, 9 helpers, 5 connections,
+   * 10,000 contacts, 2,000 calls a day, 60 a minute, 5 webhook endpoints, 500 webhook deliveries a day, no staff), and
+   * the spec's numbers for Agency (README.md).
+   */
+  PLAN_LIMITS?: string;
+  /**
+   * Custom domains (services/domains.ts): the Cloudflare zone with Cloudflare for SaaS turned on. Each page's own domain
+   * becomes a custom hostname there. Off until this, CUSTOM_DOMAINS_TARGET, CUSTOM_DOMAINS_API_TOKEN and SITE_URL are
+   * all set. Default: none.
+   */
+  CUSTOM_DOMAINS_ZONE_ID?: string;
+  /**
+   * The zone's fallback origin, like "domains.example.com". Each domain is pointed (a CNAME) at its own name under it,
+   * like "k7f3q9x2ab.domains.example.com", so "*.domains.example.com" must reach the zone too. Default: none.
+   */
+  CUSTOM_DOMAINS_TARGET?: string;
+  /** An API token with Zone → SSL and Certificates → Edit on that zone alone (wrangler secret). Default: none. */
+  CUSTOM_DOMAINS_API_TOKEN?: string;
+  /**
    * Cloudflare Turnstile site key (public, a var): the quiet "is this a person?" check on sign-in and visitor forms
    * (services/turnstile.ts). Turnstile is off, no widget and no check, until both keys are set.
    */
@@ -103,9 +158,11 @@ export type AppEnv = {
   Bindings: Env;
   /**
    * Set by requireUser (userId, and sessionId: the session's id, which is its token's hash) and the editor API's page
-   * lookup; `site`, the site's options (options.ts), by createApp on every request.
+   * lookup (pageId, role, and staffOf: the Agency account whose staff link gives that role, or null); `site`, the
+   * site's options (options.ts), by createApp on every request; `credential` (with userId, pageId and role) by the REST
+   * API (routes/v1/).
    */
-  Variables: { userId: string; sessionId: string; pageId: string; role: "owner" | "admin" | "editor"; site: SiteOptions };
+  Variables: { userId: string; sessionId: string; pageId: string; role: "owner" | "admin" | "editor"; staffOf: string | null; site: SiteOptions; credential: Credential };
 };
 
 declare global {

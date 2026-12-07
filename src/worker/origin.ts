@@ -24,6 +24,14 @@ export function siteUrl(env: { SITE_URL?: string }): string | null {
 }
 
 /**
+ * The address for links in an email sent while handling a request: SITE_URL when it's set, so an email never links to
+ * whatever host the request came to; the request's own origin only when SITE_URL isn't set, or in local dev (DEV_MODE,
+ * never set in production), where SITE_URL can be the live site but the link's token lives in the local database.
+ */
+export const linkOrigin = (env: { SITE_URL?: string; DEV_MODE?: string }, requestOrigin: string): string =>
+  env.DEV_MODE === "1" ? requestOrigin : (siteUrl(env) ?? requestOrigin);
+
+/**
  * The address pages are reached at, for links saved with a page (a new contact card's website): SITE_URL, else the
  * address of the request being handled. Set on every request and cron run, like the media base (services/mediaBase.ts);
  * null in a cron run without SITE_URL.
@@ -34,6 +42,9 @@ let publicOrigin: string | null = null;
 export function setPublicOrigin(env: { SITE_URL?: string }, requestOrigin: string | null) {
   publicOrigin = siteUrl(env) ?? requestOrigin;
 }
+
+/** The address set for this request or cron run (SITE_URL, else the request's own), or null in a cron run without SITE_URL. */
+export const currentOrigin = (): string | null => publicOrigin;
 
 /** The host of an origin, as people type a page's address: "stomp.to" for https://stomp.to (so "stomp.to/maya"). */
 export const hostOf = (origin: string) => new URL(origin).host;

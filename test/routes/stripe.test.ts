@@ -1,4 +1,6 @@
+import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { stripeRoutes } from "../../src/worker/routes/stripe";
 import { setStoreEnabledForTests } from "../../src/worker/services/store";
 import { postWebhook, stripeEvent, webhookSecret } from "../fixtures/stripe";
 import { call } from "../helpers";
@@ -11,9 +13,19 @@ describe("Stripe webhooks while the store is off", () => {
   // Off whatever STORE_ENABLED says in wrangler.jsonc: these test the switch, not production's value.
   beforeEach(() => setStoreEnabledForTests(false));
 
-  it.each(["connect", "platform"] as const)("/stripe/%s answers 404, even to a correctly signed event", async (kind) => {
-    const res = await postWebhook(kind, completed());
+  it("/stripe/connect answers 404, even to a correctly signed event", async () => {
+    const res = await postWebhook("connect", completed());
     expect(res.status).toBe(404);
+  });
+
+  it("/stripe/platform answers 404 too, unless the deployment sells Agency or a domain plan, which don't need the store", async () => {
+    const plain = await stripeRoutes.request("/stripe/platform", { method: "POST", body: "{}" }, { ...env, STRIPE_AGENCY_PRICE_ID: "", STRIPE_DOMAIN_PRICE_ID: "" });
+    expect(plain.status).toBe(404);
+    // A domain plan alone opens it.
+    const domainOnly = await stripeRoutes.request("/stripe/platform", { method: "POST", body: "{}" }, { ...env, STRIPE_AGENCY_PRICE_ID: "" });
+    expect(domainOnly.status).not.toBe(404);
+    // The core's tests sell Agency (vitest.config.ts): its billing events still come in.
+    expect((await postWebhook("platform", completed())).status).toBe(200);
   });
 
   it("GET /api/config says the store is off", async () => {

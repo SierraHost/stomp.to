@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { REFUND_TEXT_MAX, type RefundPolicy, STRIPE_TAX_SETTINGS } from "../../shared/store";
 import { api, ApiError, type DiscountView, type Role, type StoreState } from "../api";
+import { useConfig } from "../config";
 import { navigate, query, useLocation } from "../router";
 import { discountOff, discountUses, refundSentence } from "../selling";
 import { parseDollars } from "../../shared/selling";
@@ -350,9 +351,10 @@ function TaxCard({ s, set }: { s: StoreState; set: (s: StoreState) => void }) {
 
 /**
  * Pro, where the site sells it (s.pricing.pro), or where the page has had it: its status, the way to buy it, and the
- * fee it takes away, all as the server says.
+ * fee it takes away, all as the server says; and, where the site has custom domains on, that Pro covers the page's.
  */
 function ProCard({ s, busy, wait, onCheckout, onPortal }: { s: StoreState; busy: boolean; wait: "waiting" | "slow" | null; onCheckout: () => void; onPortal: () => void }) {
+  const domains = useConfig()?.customDomains === true;
   const pro = s.pro;
   const { feePercent, pro: offer } = s.pricing;
   const failing = !pro.active && (pro.status === "past_due" || pro.status === "unpaid");
@@ -373,7 +375,7 @@ function ProCard({ s, busy, wait, onCheckout, onPortal }: { s: StoreState; busy:
               <>
                 <h2 className="text-base font-bold tracking-tight">Pro is on</h2>
                 <p className="mt-0.5 text-sm text-neutral-600">
-                  No stomp.to fee on your sales.{" "}
+                  No stomp.to fee on your sales{domains && ", and a custom domain is included"}.{" "}
                   {pro.currentPeriodEnd && (pro.cancelAtPeriodEnd ? `Ends ${longDate(pro.currentPeriodEnd)}.` : `Renews ${longDate(pro.currentPeriodEnd)}.`)}
                 </p>
               </>
@@ -385,7 +387,10 @@ function ProCard({ s, busy, wait, onCheckout, onPortal }: { s: StoreState; busy:
             ) : offer ? (
               <>
                 <h2 className="text-base font-bold tracking-tight">Pro: no stomp.to fee on your sales. ${offer.monthlyUsd} a month.</h2>
-                <p className="mt-0.5 text-sm text-neutral-600">Without Pro, stomp.to keeps {feePercent}% of the product price, never of shipping or tax. Cancel any time in Stripe.</p>
+                <p className="mt-0.5 text-sm text-neutral-600">
+                  Without Pro, stomp.to keeps {feePercent}% of the product price, never of shipping or tax.{domains && " Pro also covers a custom domain for this page."} Cancel any
+                  time in Stripe.
+                </p>
               </>
             ) : (
               <>

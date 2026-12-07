@@ -11,10 +11,15 @@ import type { Env } from "../env";
 import { ServiceError } from "../errors";
 import { later } from "../later";
 import { emailHtml, mailOn, oneLine, sendMail } from "./mail";
-import { hostOf } from "../origin";
+import { hostOf, linkOrigin } from "../origin";
 import type { PageView } from "./pages";
+import { olderThan, type PageQuery, pageOf, type Paged, parseCursor } from "./paging";
+import { pageLimits, raisedBy } from "./plans";
 import { readSettings, type StoredSettings, writeSettings } from "./settings";
 import { CAPS, refundUsage, takeUsage, usageToday } from "./usage";
+import { contactData } from "./webhookData";
+import { queueContact } from "./connections";
+import { emitEvent } from "./webhooks";
 
 /**
  * Contacts: the people a page's owner met. Visitors who swapped contacts, cards and codes the owner scanned, people
@@ -153,14 +158,18 @@ export async function setContactTag(db: Db, pageId: string, tag: string | null, 
 
 /**
  * Stores a contact on the page. The day's tag goes on it when it has none of its own. A swap or an AI's contact needs
- * an email or phone; a scan or one added by hand can be just a name. A page keeps at most CAPS.contactsPerPage.
+ * an email or phone; a scan or one added by hand can be just a name. A page keeps as many as its plan's contacts
+ * (services/plans.ts), checked only when adding: a page over that number keeps what it has.
  */
-export async function addContact(db: Db, pageId: string, input: unknown, source: ContactSource, opts: { sourceDetail?: string | null; now?: number } = {}): Promise<ContactView> {
+export async function addContact(env: Env, pageId: string, input: unknown, source: ContactSource, opts: { sourceDetail?: string | null; now?: number } = {}): Promise<ContactView> {
+  const db = getDb(env.DB);
   const c = contactInputSchema.parse(input);
   if (source !== "scan" && source !== "manual" && !c.email && !c.phone) throw new ServiceError("invalid_input", REACH);
   const now = opts.now ?? Date.now();
-  const [{ n } = { n: 0 }] = await ready(db.select({ n: count() }).from(contacts).where(eq(contacts.pageId, pageId)));
-  if (n >= CAPS.contactsPerPage) throw new ServiceError("limit_reached", `A page keeps up to ${CAPS.contactsPerPage.toLocaleString("en-US")} contacts. Export and delete some to add more.`);
+  const [[{ n } = { n: 0 }], { plan, limits }] = await Promise.all([ready(db.select({ n: count() }).from(contacts).where(eq(contacts.pageId, pageId))), pageLimits(env, pageId)]);
+  if (n >= limits.contacts) {
+    throw new ServiceError("limit_reached", `A page keeps up to ${limits.contacts.toLocaleString("en-US")} contacts. Export and delete some to add more.${raisedBy(env, plan, "contacts")}`);
+  }
   const tag = c.tag || liveContactTag((await readSettings(db, pageId)).stored, now);
   const row: Row = {
     id: newId(),
@@ -179,7 +188,10 @@ export async function addContact(db: Db, pageId: string, input: unknown, source:
     updatedAt: now,
   };
   await ready(db.insert(contacts).values(row));
-  return toView(row);
+  const view = toView(row);
+  await emitEvent(env, pageId, source === "swap" ? "contact.swapped" : "contact.added", async () => contactData(view));
+  await queueContact(env, pageId, { what: source === "swap" ? "swaps" : "contacts", email: view.email, name: view.name });
+  return view;
 }
 
 /** One contact on the page, or not_found (also for another page's contact). */
@@ -192,8 +204,30 @@ export async function getContact(db: Db, pageId: string, id: string): Promise<Co
 /** "100%" matches a literal percent sign: LIKE's wildcards are escaped. */
 const likeAny = (q: string) => `%${q.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 
+type ContactFilter = { search?: string; tag?: string; since?: number };
+
 /** The page's contacts, newest first. search matches name, company, email or tag; tag is an exact (any case) tag. */
-export async function listContacts(db: Db, pageId: string, q: { search?: string; tag?: string; since?: number } = {}): Promise<ContactView[]> {
+export async function listContacts(db: Db, pageId: string, q: ContactFilter = {}): Promise<ContactView[]> {
+  const rows = await ready(db.select().from(contacts).where(contactsWhere(pageId, q)).orderBy(desc(contacts.createdAt), desc(contacts.id)));
+  return rows.map(toView);
+}
+
+/** listContacts a page at a time (services/paging.ts), for the REST API. */
+export async function pageContacts(db: Db, pageId: string, q: Partial<PageQuery> & ContactFilter): Promise<Paged<ContactView>> {
+  const limit = q.limit ?? 50;
+  const after = parseCursor(q.cursor, "contacts");
+  const rows = await ready(
+    db
+      .select()
+      .from(contacts)
+      .where(and(contactsWhere(pageId, q), olderThan(contacts.createdAt, contacts.id, after)))
+      .orderBy(desc(contacts.createdAt), desc(contacts.id))
+      .limit(limit + 1),
+  );
+  return pageOf(rows, limit, toView);
+}
+
+function contactsWhere(pageId: string, q: ContactFilter): SQL | undefined {
   const where: (SQL | undefined)[] = [eq(contacts.pageId, pageId)];
   const search = q.search?.trim();
   if (search) {
@@ -203,8 +237,7 @@ export async function listContacts(db: Db, pageId: string, q: { search?: string;
   }
   if (q.tag?.trim()) where.push(sql`lower(${contacts.tag}) = ${q.tag.trim().toLowerCase()}`);
   if (q.since !== undefined && Number.isFinite(q.since)) where.push(gte(contacts.createdAt, q.since));
-  const rows = await ready(db.select().from(contacts).where(and(...where)).orderBy(desc(contacts.createdAt), desc(contacts.id)));
-  return rows.map(toView);
+  return and(...where);
 }
 
 /** Changes the fields sent; "" clears a field. */
@@ -298,6 +331,8 @@ export type SwapOptions = { now?: number; unlocked?: boolean; swapBack?: boolean
  * CAPS.swapEmailsTotal lasts, and the rest go straight to Contacts. A private page takes swaps only past its passcode.
  */
 export async function receiveSwap(env: Env, page: PageView, input: unknown, origin: string, opts: SwapOptions = {}): Promise<SwapResult> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const db = getDb(env.DB);
   const now = opts.now ?? Date.now();
   if (page.settings.private && !opts.unlocked) throw new ServiceError("not_found", "That page doesn't exist.");
@@ -333,7 +368,7 @@ export async function receiveSwap(env: Env, page: PageView, input: unknown, orig
   if (!opts.swapBack && !(await takeUsage(db, `swap:${page.id}`, CAPS.swapsPerPage))) {
     throw new ServiceError("rate_limited", `${firstName(cardName)} has had a lot of swaps today. Try again tomorrow.`);
   }
-  const contact = await addContact(db, page.id, sentIn, "swap", { now });
+  const contact = await addContact(env, page.id, sentIn, "swap", { now });
   return { ...contact, emailed: await emailSwap(env, page, contact, origin) };
 }
 

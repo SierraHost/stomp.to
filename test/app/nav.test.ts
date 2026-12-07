@@ -26,7 +26,7 @@ describe("editor routes", () => {
   ])("%s", (path, route) => expect(parseEditorPath(path)).toEqual(route));
 
   it("round-trips canonical paths", () => {
-    for (const p of ["/edit", "/edit/add", "/edit/header", "/edit/block/x1", "/edit/design", "/edit/audience", "/stats", "/edit/settings", "/edit/settings/import", "/edit/settings/redirect", "/edit/settings/utm"]) {
+    for (const p of ["/edit", "/edit/add", "/edit/header", "/edit/block/x1", "/edit/design", "/edit/audience", "/stats", "/edit/settings", "/edit/settings/import", "/edit/settings/redirect", "/edit/settings/utm", "/edit/settings/usage"]) {
       expect(editorPath(parseEditorPath(p))).toBe(p);
     }
     for (const p of ["/edit/sales", "/edit/settings/selling"]) expect(editorPath(parseEditorPath(p, owner))).toBe(p);
@@ -87,5 +87,49 @@ describe("store gating", () => {
     expect(settingsRowShown("selling", editor)).toBe(false);
     expect(settingsRowShown("selling", storeOff)).toBe(false);
     expect(settingsRowShown("handle", editor)).toBe(true);
+  });
+
+  it("opens Settings → Webhooks for owners and admins, store or not, and the settings list for editors", () => {
+    expect(parseEditorPath("/edit/settings/webhooks", { storeEnabled: false, role: "editor" }).row).toBeNull();
+    expect(parseEditorPath("/edit/settings/webhooks", { storeEnabled: false, role: "admin" }).row).toBe("webhooks");
+    expect(parseEditorPath("/edit/settings/webhooks", owner).row).toBe("webhooks");
+    expect(settingsRowShown("webhooks", editor)).toBe(false);
+  });
+});
+
+describe("Settings → Connected apps", () => {
+  it("opens for every role: the apps are the person's own", () => {
+    for (const a of [owner, admin, editor, storeOff]) expect(parseEditorPath("/edit/settings/apps", a).row).toBe("apps");
+  });
+});
+
+describe("Settings → API keys", () => {
+  it("opens for every role, since keys act as the person who makes them", () => {
+    for (const a of [owner, admin, editor, storeOff]) {
+      const route = parseEditorPath("/edit/settings/api", a);
+      expect(route).toEqual({ section: "settings", sheet: null, row: "api" });
+      expect(settingsRowShown("api", a)).toBe(true);
+      expect(editorPath(route)).toBe("/edit/settings/api");
+      expect(parentPath(route)).toBe("/edit/settings");
+    }
+  });
+});
+
+describe("Settings → Custom domain", () => {
+  const withDomains = (a: Access): Access => ({ ...a, customDomains: true });
+  it("is for owners and admins, where the site has custom domains on", () => {
+    expect(settingsRowShown("domain", withDomains(owner))).toBe(true);
+    expect(settingsRowShown("domain", withDomains(admin))).toBe(true);
+    expect(settingsRowShown("domain", withDomains(editor))).toBe(false);
+    expect(settingsRowShown("domain", owner)).toBe(false);
+    expect(settingsRowShown("domain", { ...owner, customDomains: false })).toBe(false);
+  });
+
+  it("opens at /edit/settings/domain, and falls back to the list for those who can't see it", () => {
+    const route = parseEditorPath("/edit/settings/domain", withDomains(owner));
+    expect(route).toEqual({ section: "settings", sheet: null, row: "domain" });
+    expect(editorPath(route)).toBe("/edit/settings/domain");
+    expect(parseEditorPath("/edit/settings/domain", withDomains(editor)).row).toBeNull();
+    expect(parseEditorPath("/edit/settings/domain", owner).row).toBeNull();
   });
 });

@@ -149,7 +149,7 @@ describe("upcoming releases for visitors", () => {
     const html = await (await call(`/${page.handle}`, { headers: browser })).text();
     expect(html).toContain("Remind me");
     expect(html).toContain("data-countdown");
-    expect(html).toContain(`action="/${page.handle}/remind"`);
+    expect(html).toContain(`action="${ORIGIN}/${page.handle}/remind"`);
     expect(html).toContain("Also get updates from Maya");
 
     const res = await call(`/${page.handle}/remind`, {

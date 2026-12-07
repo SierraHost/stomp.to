@@ -9,7 +9,7 @@ import type { Env } from "../env";
 import { ServiceError } from "../errors";
 import { type AiLike, aiOf, DRAFT_MODEL } from "./ai";
 import { receiveSwap, swapCard } from "./contacts";
-import { siteUrl } from "../origin";
+import { linkOrigin, siteUrl } from "../origin";
 import { VISION_MODEL } from "./guard";
 import { readCapped } from "./media";
 import { getPageByHandle, type PageView } from "./pages";
@@ -480,6 +480,8 @@ const NOT_SENT = "Your card couldn't go to them right now.";
  * page, and CAPS.swapBacksPerPage a day from this page. The scan is saved either way; this says whether the card went.
  */
 export async function sendCardBack(env: Env, mine: PageView, scanned: string, origin: string): Promise<CardBack> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   let url: URL;
   try {
     url = new URL(scanned);

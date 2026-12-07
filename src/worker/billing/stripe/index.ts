@@ -27,38 +27,30 @@ import { pages, proPlans, users } from "../../db/schema";
 import { ServiceError } from "../../errors";
 import { webhookWork } from "../../payments";
 import { siteBranding } from "../../payments/stripe/branding";
-import { idOf, NO_PAY_LATER, retryable, stripeCall, stripeErrorText, stripeFor, verifyWebhook } from "../../payments/stripe/client";
+import { idOf, NO_PAY_LATER, stripeCall, stripeFor, verifyWebhook } from "../../payments/stripe/client";
 import { storeRead, storeReady } from "../../services/store";
-import { type BillingEnv, NO_PRO, type PlatformBilling, PRO_ENDED_STATUSES, PRO_GRACE_MS, type ProOffer, type ProStatus } from "../types";
+import { AGENCY_ALMOST_READY, type BillingEnv, DOMAIN_PLAN_ALMOST_READY, NO_PRO, type PlatformBilling, type ProOffer, type ProStatus } from "../types";
+import { agencyBilling, agencyHolds, agencyReady, syncAccountPlan } from "./agency";
+import { domainBilling, domainHolds, domainPlanReady, syncDomainPlan } from "./domain";
+import { askStripe, CHECKOUT_KEY_MS, ENDED, type Holder, planOn, refuseSecond, retire, STRIPE_DOWN } from "./subscriptions";
 
 const PRO_UNAVAILABLE = "Pro isn't available yet.";
 const PRO_ALREADY_ON = "Pro is already on for this page.";
 const NO_PRO_YET = "This page doesn't have Pro yet.";
 const CHECKOUT_STARTED = "Someone on this page just started buying Pro. Try again in a few minutes.";
-const STRIPE_DOWN = "Stripe isn't answering right now. Try again in a minute.";
 
 /** Where Stripe's checkout and portal send people back to: the editor's selling settings. */
 const SELLING_SETTINGS = "/edit/settings/selling";
-
-/** A double tap within these 10 minutes gets the same Checkout Session (Stripe answers the same idempotency key). */
-const CHECKOUT_KEY_MS = 10 * 60_000;
-
-/** Subscriptions that are over: they never replace another plan, and are never refunded as a second one. */
-const ENDED = new Set(PRO_ENDED_STATUSES);
 
 type Plan = typeof proPlans.$inferSelect;
 
 const planOf = (db: Db, pageId: string) => db.select().from(proPlans).where(eq(proPlans.pageId, pageId)).get();
 
-/**
- * The one rule for Pro: on while its subscription is active or trialing and the paid period hasn't ended, or ended
- * less than PRO_GRACE_MS ago (a renewal Stripe made whose webhook hasn't landed yet; Stripe's retries and redelivery
- * fit in that time). A failed renewal moves the period on as past_due or unpaid, so Pro stops at once then (syncPlan
- * keeps the plan in step).
- */
-export function proOn(plan: Pick<Plan, "status" | "currentPeriodEnd"> | null | undefined, now = Date.now()): boolean {
-  return !!plan && (plan.status === "active" || plan.status === "trialing") && plan.currentPeriodEnd !== null && plan.currentPeriodEnd + PRO_GRACE_MS > now;
-}
+/** Pro's own name for the plan rule (subscriptions.ts), which Agency shares: syncPlan keeps the plan in step. */
+export const proOn: (plan: Pick<Plan, "status" | "currentPeriodEnd"> | null | undefined, now?: number) => boolean = planOn;
+
+/** A page's Pro, as refuseSecond and retire tag and log it. */
+const proHolder = (pageId: string): Holder => ({ plan: "Pro", key: "page_id", id: pageId });
 
 /** Whether the page has Pro on now (no fee on its sales). Before migration 0008: no Pro. */
 async function proActive(db: Db, pageId: string, now = Date.now()): Promise<boolean> {
@@ -71,17 +63,6 @@ async function proStatus(db: Db, pageId: string, now = Date.now()): Promise<ProS
   const plan = await storeRead(() => planOf(db, pageId), undefined);
   if (!plan) return NO_PRO;
   return { active: proOn(plan, now), status: plan.status, currentPeriodEnd: plan.currentPeriodEnd, cancelAtPeriodEnd: plan.cancelAtPeriodEnd };
-}
-
-/** Runs a Stripe call for someone in the editor: what Stripe says goes to the log (ids cut), they get a plain sentence. */
-async function askStripe<T>(what: string, run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (e) {
-    if (!(e instanceof Stripe.errors.StripeError)) throw e;
-    console.error(`Stripe: ${what} failed: ${stripeErrorText(e)}`);
-    throw new ServiceError("not_ready", STRIPE_DOWN);
-  }
 }
 
 /** Pro as the deployment sells it: its Stripe price, its portal and what it costs a month all set, or none. */
@@ -153,35 +134,45 @@ async function proPortal(env: BillingEnv, a: { pageId: string; origin: string })
 }
 
 /**
- * The subscription an event is about, the page its checkout named (client_reference_id), and whether the event itself
- * says it's Pro's (`marked`: its own metadata.page_id, which Pro's checkout and subscription always carry).
+ * Whose plan a subscription is, as an event's own metadata says: a domain plan's (page_id with kind "domain"), Pro's
+ * (page_id alone: Pro's checkouts never set a kind), Agency's (account_id), or neither.
+ */
+type Kind = "pro" | "agency" | "domain" | null;
+const kindOf = (metadata: Stripe.Metadata | null | undefined): Kind =>
+  metadata?.page_id ? (metadata.kind === "domain" ? "domain" : "pro") : metadata?.account_id ? "agency" : null;
+
+/**
+ * The subscription an event is about, what its checkout named (client_reference_id: a page for Pro, an account for
+ * Agency), and whose the event itself says it is (`kind`: its own metadata.page_id for Pro, metadata.account_id for
+ * Agency, which their checkouts and subscriptions always carry).
  *
  * The site's own Stripe account may also bill other products, so /stripe/platform may receive their checkouts,
- * subscriptions and invoices too. Pro's are told apart from the payload alone, before any Stripe call:
- * - a checkout is Pro's only with mode "subscription" and metadata.page_id (client_reference_id alone is anyone's
- *   to set, and is never trusted as a page);
- * - a subscription event is Pro's with metadata.page_id, an invoice with the same on its subscription_details
- *   (the subscription's metadata, as of the invoice);
- * - without it, only a subscription that already has a pro_plans row is (plans made before the metadata, say).
+ * subscriptions and invoices too. Pro's and Agency's are told apart from the payload alone, before any Stripe call:
+ * - a checkout is ours only with mode "subscription" and metadata.page_id or metadata.account_id (client_reference_id
+ *   alone is anyone's to set, and is never trusted); a domain plan's also says kind "domain";
+ * - a subscription event is ours with the same metadata, an invoice with it on its subscription_details (the
+ *   subscription's metadata, as of the invoice);
+ * - without it (kind null), only a subscription that already has a pro_plans, account_plans or domain_plans row is.
  * Everything else is ignored.
  */
-function subscriptionIn(event: Stripe.Event): { subscriptionId: string; sessionPage: string | null; marked: boolean } | null {
+function subscriptionIn(event: Stripe.Event): { subscriptionId: string; sessionRef: string | null; kind: Kind } | null {
   switch (event.type) {
     case "checkout.session.completed": {
       const session = event.data.object;
       const subscriptionId = session.mode === "subscription" ? idOf(session.subscription) : null;
-      // A checkout without metadata.page_id isn't Pro's, and has no plan row to be found by either.
-      return subscriptionId && session.metadata?.page_id ? { subscriptionId, sessionPage: session.client_reference_id, marked: true } : null;
+      const kind = kindOf(session.metadata);
+      // A checkout without the metadata isn't ours, and has no plan row to be found by either.
+      return subscriptionId && kind ? { subscriptionId, sessionRef: session.client_reference_id, kind } : null;
     }
     case "customer.subscription.created":
     case "customer.subscription.updated":
     case "customer.subscription.deleted":
-      return { subscriptionId: event.data.object.id, sessionPage: null, marked: !!event.data.object.metadata?.page_id };
+      return { subscriptionId: event.data.object.id, sessionRef: null, kind: kindOf(event.data.object.metadata) };
     case "invoice.paid":
     case "invoice.payment_failed": {
       const details = event.data.object.parent?.subscription_details;
       const subscriptionId = idOf(details?.subscription);
-      return subscriptionId ? { subscriptionId, sessionPage: null, marked: !!details?.metadata?.page_id } : null;
+      return subscriptionId ? { subscriptionId, sessionRef: null, kind: kindOf(details?.metadata) } : null;
     }
     default:
       return null;
@@ -190,21 +181,30 @@ function subscriptionIn(event: Stripe.Event): { subscriptionId: string; sessionP
 
 /**
  * Handles a verified event from the site's own account. Throws ServiceError("not_ready") when Stripe couldn't be
- * reached or the store's tables don't exist yet (the route answers 503 and Stripe sends the event again). Events that
- * aren't Pro's (see subscriptionIn) are ignored: no Stripe call, nothing written, nothing logged.
+ * reached or the plan's tables don't exist yet (migration 0008 for Pro, 0016 for Agency; the route answers 503 and
+ * Stripe sends the event again). Events that are neither Pro's nor Agency's (see subscriptionIn) are ignored: no
+ * Stripe call, nothing written, nothing logged.
  */
 async function handlePlatformEvent(env: BillingEnv, event: Stripe.Event): Promise<void> {
   if (event.account) return;
   const target = subscriptionIn(event);
   if (!target) return;
   const db = getDb(env.DB);
-  const ready = await storeReady(db);
-  // Before migration 0008 there are no plans, so an event that doesn't say it's Pro's can't be one.
-  if (!ready && !target.marked) return;
-  if (!ready) throw new ServiceError("not_ready", "The store isn't ready yet. Send the event again.");
-  if (!target.marked && !(await db.select({ pageId: proPlans.pageId }).from(proPlans).where(eq(proPlans.subscriptionId, target.subscriptionId)).get())) return;
+  let kind = target.kind;
+  if (kind === "pro" && !(await storeReady(db))) throw new ServiceError("not_ready", "The store isn't ready yet. Send the event again.");
+  if (kind === "agency" && !(await agencyReady(db))) throw new ServiceError("not_ready", AGENCY_ALMOST_READY);
+  if (kind === "domain" && !(await domainPlanReady(db))) throw new ServiceError("not_ready", DOMAIN_PLAN_ALMOST_READY);
+  if (kind === null) {
+    // An event that doesn't say: the plan that holds its subscription does. Before a plan's migration, it has none.
+    const pro = await storeRead(() => db.select({ pageId: proPlans.pageId }).from(proPlans).where(eq(proPlans.subscriptionId, target.subscriptionId)).get(), undefined);
+    if (pro) kind = "pro";
+    else if (await agencyHolds(db, target.subscriptionId)) kind = "agency";
+    else if (await domainHolds(db, target.subscriptionId)) kind = "domain";
+    else return;
+  }
+  const sync = kind === "pro" ? syncPlan : kind === "agency" ? syncAccountPlan : syncDomainPlan;
   // Stripe's errors come out as PaymentErrors, which webhookWork sorts into "send it again" and "never will".
-  await webhookWork("Stripe", { id: event.id, name: event.type }, () => stripeCall(() => syncPlan(env, target.subscriptionId, target.sessionPage)));
+  await webhookWork("Stripe", { id: event.id, name: event.type }, () => stripeCall(() => sync(env, target.subscriptionId, target.sessionRef)));
 }
 
 /** The plan a subscription makes, as Stripe has it. Its period lives on its item in this API version (seconds). */
@@ -299,63 +299,13 @@ async function syncPlan(env: BillingEnv, subscriptionId: string, sessionPage: st
       if (ENDED.has(sub.status)) return;
       const theirs = await planAtStripe(stripe, current, now);
       if (sub.status === "incomplete" && !theirs.ended) return;
-      if (theirs.on) return refuseSecond(stripe, sub, pageId);
-      if (!theirs.ended && current.subscriptionId) await retire(stripe, current.subscriptionId, pageId);
+      if (theirs.on) return refuseSecond(stripe, sub, proHolder(pageId));
+      if (!theirs.ended && current.subscriptionId) await retire(stripe, current.subscriptionId, proHolder(pageId));
     }
     if (await swap(env.DB, current, planFrom(pageId, sub))) return;
     // Another event changed the plan meanwhile: read both again.
   }
   throw new ServiceError("not_ready", "The plan kept changing. Send the event again.");
-}
-
-/**
- * The page's old subscription, once a new one takes its place: cancelled at once, without proration. It isn't
- * refunded: it isn't on (past due, say), so its open invoice was never paid, and cancelling stops Stripe collecting
- * it. Cancelling one Stripe has already ended (another event got there first) is refused, and that's fine.
- */
-async function retire(stripe: Stripe, subscriptionId: string, pageId: string): Promise<void> {
-  try {
-    await stripe.subscriptions.cancel(subscriptionId, { prorate: false, invoice_now: false });
-  } catch (e) {
-    if (!(e instanceof Stripe.errors.StripeError) || retryable(e)) throw e;
-    console.warn(`Pro: cancelling page ${pageId}'s old Pro subscription was refused: ${stripeErrorText(e)}`);
-  }
-}
-
-/**
- * A second subscription for a page that already has Pro on: its latest invoice's payment goes back in full, then the
- * subscription is cancelled at once (no proration). The page keeps its first plan. A refund Stripe refuses for good
- * (refunded already, say) is logged, and the subscription is cancelled all the same.
- *
- * Stripe can call a subscription active while its invoice is still open (a bank debit settling). Cancelling it then
- * could let the money land with nothing left to refund it, so it waits: the invoice.paid event comes back here.
- */
-async function refuseSecond(stripe: Stripe, sub: Stripe.Subscription, pageId: string): Promise<void> {
-  const invoiceId = idOf(sub.latest_invoice);
-  const invoice = invoiceId ? await stripe.invoices.retrieve(invoiceId) : null;
-  if ((sub.status === "active" || sub.status === "trialing") && invoice?.status === "open") return;
-  let outcome: "refunded" | "unpaid" | "refused" = "unpaid";
-  if (invoice?.status === "paid") {
-    try {
-      for (const payment of (await stripe.invoicePayments.list({ invoice: invoice.id, status: "paid" })).data) {
-        const intent = idOf(payment.payment.payment_intent);
-        const charge = idOf(payment.payment.charge);
-        if (!intent && !charge) continue;
-        await stripe.refunds.create(
-          { ...(intent ? { payment_intent: intent } : { charge: charge! }), reason: "duplicate", metadata: { page_id: pageId, why: "second_pro_subscription" } },
-          { idempotencyKey: `stomp-pro-second-${payment.id}` },
-        );
-        outcome = "refunded";
-      }
-    } catch (e) {
-      if (!(e instanceof Stripe.errors.StripeError) || retryable(e)) throw e;
-      console.warn(`Pro: refunding a second Pro subscription for page ${pageId} was refused: ${stripeErrorText(e)}`);
-      outcome = "refused";
-    }
-  }
-  await stripe.subscriptions.cancel(sub.id, { prorate: false, invoice_now: false });
-  const what = { refunded: "cancelled and refunded.", unpaid: "cancelled (nothing had been paid).", refused: "cancelled; its refund was refused." }[outcome];
-  console.warn(`Pro: page ${pageId} had Pro on already, so a second Pro subscription was ${what}`);
 }
 
 /** Platform billing on Stripe (billing/types.ts). */
@@ -371,5 +321,7 @@ export function stripeBilling(env: BillingEnv): PlatformBilling {
       const verified = await verifyWebhook(env, "platform", request);
       if (verified.payload === "snapshot") await handlePlatformEvent(env, verified.event);
     },
+    ...agencyBilling(env),
+    ...domainBilling(env),
   };
 }

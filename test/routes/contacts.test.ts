@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setConnectionFetcher } from "../../src/worker/services/connections";
 import type { ContactView } from "../../src/worker/services/contacts";
+import * as svc from "../../src/worker/services/pages";
 import type { PageView } from "../../src/worker/services/pages";
-import { call, signIn, uniqueHandle } from "../helpers";
+import { fakeMailchimp } from "../fixtures/mailchimp";
+import { callWith, mailEnv } from "../fixtures/store";
+import { call, db, ORIGIN, signIn, uniqueHandle } from "../helpers";
 
 async function owner() {
   const email = `${uniqueHandle("own")}@example.com`;
@@ -88,5 +92,42 @@ describe("contacts API", () => {
     }
     const admin = await helper(o.cookie, "admin");
     expect(((await (await call("/api/page/contacts", { cookie: admin })).json()) as List).contacts).toHaveLength(1);
+  });
+});
+
+describe("sending contacts to Mailchimp", () => {
+  afterEach(() => setConnectionFetcher(async () => new Response("no network in tests", { status: 503 })));
+  const form = (fields: Record<string, string>) => ({ method: "POST", headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
+  const json = (cookie: string, body: unknown) => ({ method: "POST", cookie, headers: { origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify(body) });
+  /** How many times each address was sent to Mailchimp to be added. */
+  const adds = (calls: { url: string; method: string; body: string }[]) => {
+    const n: Record<string, number> = {};
+    for (const c of calls) if (c.method === "POST" && /\/members(\?|$)/.test(c.url)) n[(JSON.parse(c.body) as { email_address: string }).email_address] = (n[(JSON.parse(c.body) as { email_address: string }).email_address] ?? 0) + 1;
+    return n;
+  };
+
+  it("sends swaps, contacts added by hand or scanned, and message senders, once each", async () => {
+    const fake = fakeMailchimp();
+    const { cookie, page } = await owner();
+    const added = await call("/api/page/connections", { method: "POST", cookie, json: { kind: "mailchimp", values: { apiKey: "abc123-us21", listId: "list1" }, sends: ["swaps", "contacts", "messages"] } });
+    expect(added.status).toBe(200);
+    expect((await call("/api/page/visitors", { method: "PUT", cookie, json: { allowMessages: true } })).status).toBe(200);
+    const withCard = await svc.addBlock(db(), page.id, { type: "contact", name: "Ana Ruiz", email: "ana@example.com" });
+    await svc.updateBlock(db(), page.id, withCard.blocks.find((b) => b.type === "contact")!.id, { swap: true });
+    const { env: e } = mailEnv();
+
+    expect((await callWith(e, "/api/page/contacts", json(cookie, { name: "Hand Added", email: "hand@example.com" }))).status).toBe(200);
+    expect((await callWith(e, "/api/page/contacts", json(cookie, { name: "Card Scan", email: "scan@example.com", source: "scan" }))).status).toBe(200);
+    expect((await callWith(e, "/api/page/contacts", json(cookie, { name: "Name Only", source: "scan" }))).status).toBe(200);
+    expect((await callWith(e, `/${page.handle}/swap`, form({ name: "Jordan Lee", email: "jordan@example.com" }))).status).toBe(200);
+    expect((await callWith(e, `/${page.handle}/swap`, form({ name: "Jordan Lee", email: "jordan@example.com", note: "Booth 12" }))).status).toBe(200);
+    expect((await callWith(e, `/${page.handle}/swap`, form({ name: "Phone Only", phone: "+15035550123" }))).status).toBe(200);
+    expect((await callWith(e, `/${page.handle}/message`, form({ fromName: "Sam Writer", fromEmail: "sam@example.com", message: "Hello" }))).status).toBe(200);
+
+    expect(adds(fake.calls)).toEqual({ "hand@example.com": 1, "scan@example.com": 1, "jordan@example.com": 1, "sam@example.com": 1 });
+    expect(fake.members.get("hand@example.com")).toMatchObject({ status: "transactional", tags: ["stomp.to contact"] });
+    expect(fake.members.get("scan@example.com")).toMatchObject({ status: "transactional", tags: ["stomp.to contact"] });
+    expect(fake.members.get("jordan@example.com")).toMatchObject({ status: "transactional", tags: ["stomp.to swap"], merge: { FNAME: "Jordan", LNAME: "Lee" } });
+    expect(fake.members.get("sam@example.com")).toMatchObject({ status: "transactional", tags: ["stomp.to message"] });
   });
 });

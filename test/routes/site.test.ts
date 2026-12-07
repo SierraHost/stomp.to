@@ -51,7 +51,7 @@ describe("profile page visitor features", () => {
   it("shows the sign-up box, message link and report link, and hides the first two when off", async () => {
     const page = await pageWithLink();
     let html = await (await call(`/${page.handle}`, { headers: browser })).text();
-    expect(html).toContain(`action="/${page.handle}/subscribe"`);
+    expect(html).toContain(`action="${ORIGIN}/${page.handle}/subscribe"`);
     expect(html).toContain(`href="/${page.handle}/message"`);
     expect(html).toContain(`href="/report?handle=${page.handle}"`);
     await svc.setShowBadge(db(), page.id, false);

@@ -40,6 +40,8 @@ import { CHECKOUT_HOLD_MS, SOLD_STATUSES, storeOn, storeRead, storeReady } from 
 import { readStoreSettings } from "./storeSettings";
 import { CAPS, refundUsage, takePageUsage, takeUsage, today } from "./usage";
 import { emailSchema, subscribe } from "./visitors";
+import { orderData } from "./webhookData";
+import { emitEvent } from "./webhooks";
 
 export { logged };
 /** Pro's grace after its paid period, for the pages that quote it (/pricing, the Terms). */
@@ -529,6 +531,10 @@ async function claim(env: Env, a: BuyArgs, c: { email: string; priceCents: numbe
     if (c.discount) await usableDiscount(db, page.id, c.discount.code);
     throw new ServiceError("limit_reached", SOLD_OUT);
   }
+  await emitEvent(env, page.id, "order.free_claimed", async () => {
+    const claimed = await db.select().from(orders).where(eq(orders.id, id)).get();
+    return claimed ? orderData(claimed) : null;
+  });
   if (mailed) {
     const delivery = sendDelivery(env, id, a.origin).catch((e) => console.error(`Delivery email for free order ${id} failed: ${logged(e)}`));
     if (a.defer) a.defer(delivery);

@@ -71,7 +71,8 @@ describe("several pages on one account", () => {
     await env.DB.batch(Array.from({ length: MAX_OWNED_PAGES - 1 }, () => stmt.bind(newId(), userId, uniqueHandle("bulk"))));
     const res = await call("/api/page", { method: "POST", cookie: a.session, json: { handle: uniqueHandle("pg") } });
     expect(res.status).toBe(422);
-    expect(((await res.json()) as { message: string }).message).toBe(`An account can own up to ${MAX_OWNED_PAGES} pages.`);
+    // The core's tests sell Agency (vitest.config.ts), so the message says what raises the number.
+    expect(((await res.json()) as { message: string }).message).toBe(`An account can own up to ${MAX_OWNED_PAGES} pages. Agency allows 100 client pages.`);
   });
 });
 
@@ -209,7 +210,7 @@ describe("handing a page over", () => {
     const token = await offer(cookie, b.email);
     const res = await accept(b.session, token);
     expect(res.status).toBe(422);
-    expect(await res.text()).toContain(`You already own ${MAX_OWNED_PAGES} pages`);
+    expect(await res.text()).toContain(`An account can own up to ${MAX_OWNED_PAGES} pages.`);
     expect((await env.DB.prepare("SELECT user_id FROM pages WHERE id = ?").bind(page.id).first<{ user_id: string }>())!.user_id).not.toBe(bId);
   });
 
@@ -299,7 +300,7 @@ describe("handing a page over", () => {
     const read = (await peekInvite(db(), await offer(cookie, b.email)))!;
     await offer(cookie, c.email);
     const bId = (await me(b.session)).user.id;
-    await expect(takeOver(db(), bId, read)).rejects.toMatchObject({ code: "invalid_token", message: "That offer was just replaced or used. Ask the page's owner for a new one." });
+    await expect(takeOver(env, bId, read)).rejects.toMatchObject({ code: "invalid_token", message: "That offer was just replaced or used. Ask the page's owner for a new one." });
     const after = await people(cookie);
     expect(after.people.map((p) => [p.email, p.role])).toEqual([[a.email, "owner"]]);
     expect(after.handover?.email).toBe(c.email);
@@ -314,7 +315,7 @@ describe("handing a page over", () => {
     const token = await offer(cookie, b.email);
     const read = (await peekInvite(db(), token))!;
     const bId = (await me(b.session)).user.id;
-    const [one, two] = await Promise.all([accept(b.session, token), takeOver(db(), bId, read).then(() => "ok", (e: { code: string }) => e.code)]);
+    const [one, two] = await Promise.all([accept(b.session, token), takeOver(env, bId, read).then(() => "ok", (e: { code: string }) => e.code)]);
     expect([302, 404]).toContain(one.status);
     expect(["ok", "invalid_token"]).toContain(two);
     const bCookie = b.on(page.id);

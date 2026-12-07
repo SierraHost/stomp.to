@@ -33,6 +33,7 @@ import { getPageById } from "./pages";
 import { isRetired, isTakenDown, readProduct } from "./products";
 import { storeEnabled, storeRead } from "./store";
 import { CAPS, refundUsage, takeUsage, usageToday } from "./usage";
+import { linkOrigin } from "../origin";
 
 /** At most this many products are checked for one report that names none (each check spends the day's AI budget). */
 export const CHECKED_PER_REPORT = 10;
@@ -161,6 +162,8 @@ export async function reportedProducts(env: Env, handle: string, slug: string): 
  * checked at the same time.
  */
 export async function recheckProducts(env: Env, reported: Reported, origin: string): Promise<Checked[]> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const db = getDb(env.DB);
   const { page } = reported;
   const planned = [];

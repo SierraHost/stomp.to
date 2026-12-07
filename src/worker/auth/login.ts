@@ -8,6 +8,7 @@ import { assertNotThrowaway } from "../services/throwaway";
 import { CAPS, countUsage, usageToday } from "../services/usage";
 import { missingTable, randomToken, sameString, sha256Hex, sixDigits } from "./crypto";
 import { sendLoginEmail } from "./email";
+import { linkOrigin } from "../origin";
 
 const TOKEN_TTL_MS = 15 * 60 * 1000;
 const MAX_PER_HOUR = 5;
@@ -33,6 +34,8 @@ const codeHash = (tokenHash: string, code: string) => sha256Hex(`stomp-login-cod
  * In DEV_MODE nothing is emailed: the link and code come back instead.
  */
 export async function requestLogin(env: Env, rawEmail: string, next: string | undefined, origin: string): Promise<{ code: boolean; devLink?: string; devCode?: string }> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const email = rawEmail.trim().toLowerCase();
   await assertNotThrowaway(email);
   const db = getDb(env.DB);
@@ -68,8 +71,12 @@ export async function peekLogin(env: Env, token: string): Promise<{ email: strin
   return { email: row.email };
 }
 
-/** The person with this email, made on their first sign-in. */
-export async function findOrCreateUser(db: Db, email: string, now = Date.now()): Promise<string> {
+/**
+ * The person with this email, made on their first sign-in. Stored lowercase, always: invites and Agency's checks look
+ * people up by address (services/members.ts, agencyAddresses).
+ */
+export async function findOrCreateUser(db: Db, rawEmail: string, now = Date.now()): Promise<string> {
+  const email = rawEmail.trim().toLowerCase();
   let user = await db.query.users.findFirst({ columns: { id: true }, where: eq(users.email, email) });
   if (!user) {
     [user] = await db.insert(users).values({ id: newId(), email, createdAt: now }).onConflictDoNothing().returning({ id: users.id });

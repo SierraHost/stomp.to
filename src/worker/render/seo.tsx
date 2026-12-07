@@ -30,6 +30,8 @@ export type SeoProps = {
   siteIcons?: boolean;
   /** RSS feeds to advertise besides the site's own (options.ts chrome.feeds): the blog's pages pass /blog.xml. */
   feeds?: { href: string; title: string }[];
+  /** The page's address when it isn't origin + path: a page's own domain. Its canonical link and og:url. */
+  canonical?: string;
 };
 
 const ROBOTS_INDEX = "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1";
@@ -39,7 +41,7 @@ export const jsonLdScript = (data: unknown) => JSON.stringify(data, null, 2).rep
 
 /** Everything a page's <head> needs for search engines, AI crawlers and link previews. */
 export function SeoHead(p: SeoProps) {
-  const url = `${p.origin}${p.path}`;
+  const url = p.canonical ?? `${p.origin}${p.path}`;
   const image = p.image ?? { url: `${p.origin}${OG_IMAGE.path}`, width: OG_IMAGE.width, height: OG_IMAGE.height, alt: useSite().pitch?.imageAlt ?? OG_IMAGE.alt };
   return (
     <>
