@@ -1,6 +1,6 @@
 {
   "name": "stomp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Link-in-bio pages built for AI: an editor, an owner MCP server and a public MCP server for every page. Runs on Cloudflare Workers.",
   "keywords": [
     "link-in-bio",

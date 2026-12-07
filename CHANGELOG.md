@@ -11,6 +11,13 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
+Plans and limits, webhooks, a REST API with API keys, Agency accounts, more Mailchimp choices and custom domains. To
+update, apply migrations 0014 to 0018 and add the every-minute cron trigger (`* * * * *`) to your `wrangler.jsonc`.
+AI apps now have a daily cap of 2,000 tool calls per person, which `PLAN_LIMITS` changes. The notes below say what each
+feature needs.
+
 ### Added
 
 - Webhooks: each page can send signed events to its own endpoints (`subscriber.confirmed`, `subscriber.unsubscribed`,
@@ -345,5 +352,6 @@ Workers, and it's the code that runs [stomp.to](https://stomp.to).
   GitHub Release with that version's notes from this file: one job checks, tests and builds the tag with read-only
   access, and only then does a second publish the release. Every workflow pins its actions to commit SHAs.
 
-[Unreleased]: https://github.com/SierraHost/stomp.to/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/SierraHost/stomp.to/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/SierraHost/stomp.to/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/SierraHost/stomp.to/releases/tag/v1.0.0

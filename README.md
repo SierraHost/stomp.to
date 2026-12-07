@@ -135,7 +135,7 @@ Run your own copy on Cloudflare. You need:
 ```sh
 git clone https://github.com/SierraHost/stomp.to.git
 cd stomp.to
-git checkout v1.0.0          # or the latest release
+git checkout v1.1.0          # or the latest release
 corepack enable
 pnpm install
 pnpm wrangler login
