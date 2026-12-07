@@ -10,6 +10,7 @@ import { matchRelease, type MusicData } from "./music";
 import type { BlockView, PageView } from "./pages";
 import { CAPS, takeUsage } from "./usage";
 import { emailSchema, subscribe, type Via } from "./visitors";
+import { linkOrigin } from "../origin";
 
 /**
  * Release-day reminders: a music button with a release date counts down on the page, fans leave their
@@ -64,6 +65,8 @@ export async function remindMe(
   origin: string,
   opts: { alsoSubscribe?: boolean } = {},
 ): Promise<{ devLink?: string }> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const block = upcomingBlock(page, blockId);
   const email = emailSchema.parse(rawEmail);
   const db = getDb(env.DB);

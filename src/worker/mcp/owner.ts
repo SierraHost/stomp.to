@@ -11,9 +11,13 @@ import { TIMES_LIMITS, timesSummary } from "../../shared/times";
 import { blockInputSchema, blockPatchSchema, CONTACT_LAYOUTS, type ContactLayout, LIMITS, SEO_LIMITS, settingsPatchSchema, LINK_ANIMATIONS, LINK_LAYOUTS, type LinkAnimation, type LinkLayout, POST_LAYOUTS, urlSchema } from "../../shared/schema";
 import { buildFeed } from "../services/feeds";
 import { buildShop, MAX_PICKS } from "../services/shops";
-import { listConnections } from "../services/connections";
-import { accessiblePages, activePage, canAdmin, MAX_OWNED_PAGES, type Role, ROLE_NAMES } from "../services/members";
-import { pageRequiresPasskey, passkeyStillSaved } from "../auth/passkeys";
+import { connectionsWithProgress } from "../services/backfill";
+import { accessiblePages, activePage, canAdmin, type Role, ROLE_NAMES } from "../services/members";
+import { callBucket, limitsFor, type Plan } from "../services/plans";
+import { listMyPages } from "../services/dashboard";
+import { platformBilling } from "../billing";
+import { emitPageChange } from "../services/webhooks";
+import { MCP_PASSKEY_REQUIRED, pageRequiresPasskey, passkeyPageIds, passkeyStillSaved } from "../auth/passkeys";
 import { resolveBook } from "../services/books";
 import { isYouTubeSource } from "../../shared/feeds";
 import { describeRule, MAX_RULES, RULE_KINDS } from "../../shared/personalize";
@@ -41,6 +45,8 @@ import { productPath, removeWords } from "../../shared/selling";
 import { type ProductPatchArgs, productPatch, productPatchShape, registerStoreTools, UPDATE_BLOCK_PRODUCTS } from "./store";
 import { mcpIcons } from "./icons";
 import { hostOf } from "../origin";
+import { meteredTools } from "./metering";
+import { pageChangesFrom } from "./pageChanges";
 import { titlesInAnnotations } from "./titles";
 import { APP_VERSION } from "../version";
 
@@ -159,8 +165,13 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const DESTRUCTIVE = { ...WRITE, destructiveHint: true } as const;
 
-/** What the AI app was refused on a page that requires passkeys, when it was approved without one. */
-export const MCP_PASSKEY_REQUIRED = "This page requires a passkey. Reconnect after signing in to stomp.to with a passkey.";
+/** Tools about every page the person runs rather than the one they're working on: metered as about no page. */
+const NO_PAGE_TOOLS = new Set(["list_pages"]);
+
+/** "Free", "Pro", "Agency". */
+const PLAN_NAMES: Record<Plan, string> = { free: "Free", pro: "Pro", agency: "Agency" };
+
+export { MCP_PASSKEY_REQUIRED };
 
 /**
  * The owner's MCP server. Every tool acts on the page owned by `userId` (from the OAuth token);
@@ -179,6 +190,7 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
         "that update_block, remove_block, reorder_blocks and remove_social need. New links go to the top unless position is \"bottom\". " +
         "Blocks can be scheduled (startsAt/endsAt, with a time zone) and one link or music button can be the spotlight (shown first, highlighted). " +
         "If the user has no page yet, call claim_handle; it also makes another page for someone who has one. If they manage several pages, choose_page lists them and switches between them. " +
+        "list_pages shows every page they run with its numbers; to change several pages, choose_page each in turn. " +
         "Blocks added with the add_ tools are changed later with update_block. Contact ids for update_contact and remove_contact come from list_contacts, " +
         "and order ids for resend_purchase and export_dispute_evidence come from list_sales. " +
         "Use only details the user gives: never make up contact details, times, links, prices or answers, and ask for what's missing. " +
@@ -191,6 +203,15 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
   // People who manage several pages pick one with choose_page; it's remembered for their AI apps.
   const prefKey = `page-pref:${userId}`;
   const active = async () => activePage(db, userId, await env.OAUTH_KV.get(prefKey));
+  // Every tool call counts toward a daily cap (services/plans.ts): the active page's own if it has Pro, else this
+  // person's. Before any page (choosing or claiming one), and for tools about no one page, the person's. Wrapped
+  // before any tool is registered.
+  meteredTools(server, async (tool) => callBucket(env, { userId, pageId: NO_PAGE_TOOLS.has(tool) ? null : ((await active())?.pageId ?? null) }), env);
+  // A tool that changed the page tells its webhooks (page.changed), as the same change in the editor does.
+  pageChangesFrom(server, async ({ title }) => {
+    const page = await active();
+    if (page) await emitPageChange(env, page.pageId, { action: title, userId, via: "ai" });
+  });
   /** False for pages that require passkeys, when this app was approved without one (or its passkey is gone). */
   let withPasskey: Promise<boolean> | undefined;
   const allowed = async (pageId: string) => !(await pageRequiresPasskey(db, pageId)) || (await (withPasskey ??= passkeyStillSaved(db, userId, grant.passkeyId)));
@@ -225,6 +246,9 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
   const adminPage = async () => (await adminPageAs()).page;
   // Products, sales and their tools exist only while STORE_ENABLED is on.
   const selling = storeEnabled(env);
+  // Pages one account can own: the free plan's number (services/plans.ts), and Agency's client pages where it's sold.
+  const maxOwned = limitsFor(env, "free").pagesOwned;
+  const agencyOffer = platformBilling(env).agencyOffer();
 
   const run =
     <A,>(fn: (args: A) => Promise<string>) =>
@@ -310,6 +334,38 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
   );
 
   server.registerTool(
+    "list_pages",
+    {
+      title: "List my pages",
+      description:
+        "Lists every stomp.to page the user owns or helps run: handle, name, owner, the user's role, plan, views and clicks over 7 and 30 days, subscribers, and the last change with who made it.",
+      inputSchema: {},
+      annotations: READ,
+    },
+    run(async () => {
+      // One read of the pages that require passkeys, and whether this app's passkey still counts, for every row.
+      const locked = await passkeyPageIds(db, userId);
+      const withKey = locked.size ? await (withPasskey ??= passkeyStillSaved(db, userId, grant.passkeyId)) : true;
+      const rows = await listMyPages(env, userId, async (pageId) => locked.has(pageId) && !withKey);
+      if (!rows.length) return "You don't manage any stomp.to page yet. Call claim_handle to create yours.";
+      const current = (await active())?.pageId;
+      return rows
+        .map((r) => {
+          const head = `${r.pageId === current ? "→ " : "  "}@${r.handle} (${r.name}) · owner ${r.owner} · ${ROLE_NAMES[r.role]}${r.staffFor ? " (agency staff)" : ""} · ${PLAN_NAMES[r.plan]}`;
+          if (r.locked) return `${head} · requires a passkey`;
+          const parts = [
+            `7 days: ${(r.views7 ?? 0).toLocaleString("en-US")} views, ${(r.clicks7 ?? 0).toLocaleString("en-US")} clicks`,
+            `30 days: ${(r.views30 ?? 0).toLocaleString("en-US")} views, ${(r.clicks30 ?? 0).toLocaleString("en-US")} clicks`,
+            ...(r.subscribers === null ? [] : [`${r.subscribers.toLocaleString("en-US")} ${r.subscribers === 1 ? "subscriber" : "subscribers"}`]),
+            r.lastChange ? `last change ${new Date(r.lastChange.at).toISOString().slice(0, 10)} by ${r.lastChange.email}: ${r.lastChange.action}` : "no changes logged lately",
+          ];
+          return `${head} · ${parts.join(" · ")}`;
+        })
+        .join("\n");
+    }),
+  );
+
+  server.registerTool(
     "get_my_page",
     { title: "Get my page", description: "Show the user's page: profile, theme, social icons and every block with its id.", inputSchema: {}, annotations: READ },
     run(async () => pageSummary(await myPage(), origin)),
@@ -320,14 +376,14 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
     {
       title: "Claim a handle",
       description:
-        `Create a page at ${host}/{handle}, owned by the user. Someone who already has pages gets another one (up to ${MAX_OWNED_PAGES} per account, ` +
+        `Create a page at ${host}/{handle}, owned by the user. Someone who already has pages gets another one (up to ${maxOwned} per account${agencyOffer ? `, or ${agencyOffer.maxClients} client pages with Agency` : ""}, ` +
         "for a client, a ministry or a second business), and every other tool then works on the new page. The user can switch back to their other pages.",
       inputSchema: { handle: z.string().min(1).max(64).describe("3–30 characters: lowercase letters, numbers, dots, underscores.") },
       annotations: WRITE,
     },
     run(async ({ handle }: { handle: string }) => {
       const had = (await accessiblePages(db, userId)).length > 0;
-      const page = await svc.createPage(db, userId, handle);
+      const page = await svc.newPage(env, userId, handle);
       await env.OAUTH_KV.put(prefKey, page.id);
       return done(page, had ? `Page created. Every tool now works on @${page.handle}; choose_page switches back.` : "Page created.");
     }),
@@ -1284,17 +1340,28 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
     {
       title: "List newsletter connections",
       description:
-        "Where new confirmed subscribers are sent: Mailchimp, Kit, beehiiv, Klaviyo, Flodesk, Google Sheets or a webhook, with whether the last delivery worked. " +
-        "Keys are never shown. The user adds or removes connections in the editor (Audience).",
+        "Where this page's people are sent: Mailchimp, Kit, beehiiv, Klaviyo, Flodesk, Google Sheets or a webhook. Shows who each one gets (subscribers, and for Mailchimp swaps, contacts and message senders), " +
+        "whether the last delivery worked, and how sending everyone so far is going. Keys are never shown.",
       inputSchema: {},
       annotations: READ,
     },
     run(async () => {
       const page = await adminPage();
-      const list = await listConnections(db, page.id);
-      if (!list.length) return "No connections. The user can add one in the editor under Audience → Send new subscribers to.";
+      const list = await connectionsWithProgress(env, page.id, userId, origin);
+      if (!list.length) return "No connections. The user can add one in the editor under Audience → Send new people to.";
       return JSON.stringify(
-        list.map((c) => ({ id: c.id, tool: c.kind, sendsTo: c.label, lastWorked: c.lastOkAt ? new Date(c.lastOkAt).toISOString() : null, lastError: c.lastError })),
+        list.map((c) => ({
+          id: c.id,
+          tool: c.kind,
+          sendsTo: c.label,
+          sends: c.sends,
+          optIn: c.optIn,
+          coversPages: c.pages,
+          ...(c.addedBy && { addedBy: c.addedBy }),
+          lastWorked: c.lastOkAt ? new Date(c.lastOkAt).toISOString() : null,
+          lastError: c.lastError,
+          sendingEveryoneSoFar: c.backfill && { status: c.backfill.status, done: c.backfill.done, total: c.backfill.total, ...(c.backfill.error && { error: c.backfill.error }) },
+        })),
         null,
         2,
       );
@@ -1427,7 +1494,7 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
     },
     run(async (args: ContactArgs & { name: string }) => {
       const page = await adminPage();
-      const c = await addContact(db, page.id, args, "mcp");
+      const c = await addContact(env, page.id, args, "mcp");
       return `Added ${contactLine(c)} to Contacts${c.tag ? `, tagged "${c.tag}"` : ""}.`;
     }),
   );

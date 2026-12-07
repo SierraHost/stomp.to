@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable("users", {
@@ -237,6 +238,165 @@ export const connectionJobs = sqliteTable(
     createdAt: integer("created_at").notNull(),
   },
   (t) => [index("connection_jobs_next_idx").on(t.nextAt)],
+);
+
+/**
+ * A Mailchimp connection that covers several pages: every page its maker can admin ("all"), or chosen ones ("pages",
+ * in connection_pages). Which pages it covers is worked out live from the maker's rights (services/connections.ts).
+ * connections.page_id is only where it's stored. No foreign key on user_id: a deleted account just covers nothing.
+ */
+export const accountConnections = sqliteTable(
+  "account_connections",
+  {
+    connectionId: text("connection_id")
+      .primaryKey()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    scope: text("scope", { enum: ["all", "pages"] }).notNull(),
+    /** Made in a passkey session, so it may cover pages that require passkeys. */
+    madeWithPasskey: integer("made_with_passkey", { mode: "boolean" }).notNull().default(false),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("account_connections_user_idx").on(t.userId)],
+);
+
+/** The pages an account-wide connection was given ("pages"), or was taken off by another admin ("all", excluded). */
+export const connectionPages = sqliteTable(
+  "connection_pages",
+  {
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    excluded: integer("excluded", { mode: "boolean" }).notNull().default(false),
+  },
+  (t) => [primaryKey({ columns: [t.connectionId, t.pageId] }), index("connection_pages_page_idx").on(t.pageId)],
+);
+
+/**
+ * What a connection job sends: a subscriber, a swap, a contact or a message sender, with their name. Written with its
+ * job in one batch, and gone with it. A job without a row here was queued before this table existed, when every job was
+ * a subscriber, and is sent as one.
+ */
+export const connectionJobMeta = sqliteTable("connection_job_meta", {
+  jobId: text("job_id")
+    .primaryKey()
+    .references(() => connectionJobs.id, { onDelete: "cascade" }),
+  what: text("what", { enum: ["subscribers", "swaps", "contacts", "messages"] }).notNull(),
+  name: text("name"),
+});
+
+/**
+ * "Send everyone so far" on a Mailchimp connection: one run, in chunks, each a batch that adds members and then one that
+ * tags them (services/backfill.ts). At most one run is going per connection (the partial unique index).
+ */
+export const connectionBackfills = sqliteTable(
+  "connection_backfills",
+  {
+    id: text("id").primaryKey(),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["running", "done", "failed"] }).notNull(),
+    /** Which batch of the chunk is out or next: adding members, then tagging them. */
+    phase: text("phase", { enum: ["add", "tag"] }).notNull().default("add"),
+    batchId: text("batch_id"),
+    batchAt: integer("batch_at"),
+    /**
+     * The pages it sends from, in order, and the kinds, as they were when it started (a kind the owner stops sending is
+     * skipped from then on), and whether Mailchimp asks people first, as it was when it started.
+     */
+    pagesJson: text("pages_json").notNull(),
+    sends: text("sends").notNull(),
+    optIn: integer("opt_in", { mode: "boolean" }).notNull().default(false),
+    /** Where the chunk being sent starts, and where the next one does. */
+    cursorJson: text("cursor_json").notNull(),
+    nextCursorJson: text("next_cursor_json"),
+    chunkRows: integer("chunk_rows").notNull().default(0),
+    chunkOps: integer("chunk_ops").notNull().default(0),
+    chunkErrors: integer("chunk_errors").notNull().default(0),
+    total: integer("total").notNull().default(0),
+    done: integer("done").notNull().default(0),
+    added: integer("added").notNull().default(0),
+    existing: integer("existing").notNull().default(0),
+    refused: integer("refused").notNull().default(0),
+    tries: integer("tries").notNull().default(0),
+    error: text("error"),
+    startedBy: text("started_by").notNull(),
+    startedAt: integer("started_at").notNull(),
+    checkedAt: integer("checked_at"),
+    finishedAt: integer("finished_at"),
+  },
+  (t) => [
+    index("connection_backfills_connection_idx").on(t.connectionId, t.startedAt),
+    uniqueIndex("connection_backfills_running_idx").on(t.connectionId).where(sql`status = 'running'`),
+  ],
+);
+
+/**
+ * Where a page sends its events as signed webhooks (services/webhooks.ts), apart from connections: these get every
+ * event they ask for, in the WebhookPayload envelope (src/shared/webhooks.ts). The signing secret is encrypted like a
+ * connection's (INTEGRATIONS_KEY).
+ */
+export const webhookEndpoints = sqliteTable(
+  "webhook_endpoints",
+  {
+    id: text("id").primaryKey(),
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    /** The events it gets: a JSON array of WebhookEvent. */
+    eventsJson: text("events_json").notNull(),
+    /** The payload format it was made with (WEBHOOK_FORMAT then). */
+    format: integer("format").notNull().default(1),
+    secretEnc: text("secret_enc").notNull(),
+    /** Who added it: its deliveries are charged to their agency's pool once there are agencies (plans.ts deliveryBucket). */
+    createdBy: text("created_by").notNull(),
+    createdAt: integer("created_at").notNull(),
+    /** Failed deliveries in a row; WEBHOOK_PAUSE_AFTER pauses it. */
+    failures: integer("failures").notNull().default(0),
+    pausedAt: integer("paused_at"),
+    lastOkAt: integer("last_ok_at"),
+    lastError: text("last_error"),
+    lastErrorAt: integer("last_error_at"),
+  },
+  (t) => [index("webhook_endpoints_page_idx").on(t.pageId)],
+);
+
+/**
+ * One event for one endpoint: the queue (pending and held rows, sent when next_at comes) and the delivery log (sent and
+ * failed rows, kept WEBHOOK_LOG_DAYS, at most WEBHOOK_LOG_SIZE per endpoint). event_id is the same on every endpoint.
+ */
+export const webhookDeliveries = sqliteTable(
+  "webhook_deliveries",
+  {
+    id: text("id").primaryKey(),
+    endpointId: text("endpoint_id")
+      .notNull()
+      .references(() => webhookEndpoints.id, { onDelete: "cascade" }),
+    pageId: text("page_id").notNull(),
+    eventId: text("event_id").notNull(),
+    event: text("event").notNull(),
+    payloadJson: text("payload_json").notNull(),
+    /** held: over the day's limit, waiting for midnight UTC. */
+    status: text("status", { enum: ["pending", "held", "sent", "failed"] }).notNull(),
+    /** Tries that failed. */
+    attempts: integer("attempts").notNull().default(0),
+    nextAt: integer("next_at").notNull(),
+    firstTryAt: integer("first_try_at"),
+    lastTryAt: integer("last_try_at"),
+    statusCode: integer("status_code"),
+    error: text("error"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    index("webhook_deliveries_due_idx").on(t.status, t.nextAt),
+    index("webhook_deliveries_endpoint_idx").on(t.endpointId, t.createdAt),
+    index("webhook_deliveries_page_idx").on(t.pageId, t.event, t.createdAt),
+  ],
 );
 
 /** People who help manage a page besides its owner: editors (content and look) and admins (also settings, subscribers and people). */
@@ -534,6 +694,67 @@ export const proPlans = sqliteTable("pro_plans", {
   cancelAtPeriodEnd: integer("cancel_at_period_end", { mode: "boolean" }).notNull().default(false),
 });
 
+/**
+ * An account's own plan (Agency): one per person, kept in step with Stripe by platform billing (billing/stripe/agency.ts),
+ * the only code that reads it. Migration 0016; before it, no one has Agency.
+ */
+export const accountPlans = sqliteTable(
+  "account_plans",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    plan: text("plan", { enum: ["agency"] }).notNull(),
+    customerId: text("customer_id").notNull(),
+    subscriptionId: text("subscription_id"),
+    /** Stripe's subscription status: Agency is on by Pro's rule (active or trialing, period not over, 3 days' grace). */
+    status: text("status").notNull(),
+    /** Milliseconds. */
+    currentPeriodEnd: integer("current_period_end"),
+    cancelAtPeriodEnd: integer("cancel_at_period_end", { mode: "boolean" }).notNull().default(false),
+    /** Client pages on the bill: the subscription's quantity, set by the daily job (services/agency.ts). */
+    billedClients: integer("billed_clients").notNull().default(1),
+    /** Client pages this account may have; null: AGENCY_MAX_CLIENTS. Raised by hand for a big agency. */
+    maxClients: integer("max_clients"),
+  },
+  (t) => [index("account_plans_subscription_idx").on(t.subscriptionId)],
+);
+
+/**
+ * Agency staff: people with an Agency account's role on every client page it runs (owner → admin), worked out live
+ * from these rows (services/staff.ts), never copied onto pages. Removing a row takes effect everywhere at once.
+ */
+export const agencyStaff = sqliteTable(
+  "agency_staff",
+  {
+    accountId: text("account_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    staffUserId: text("staff_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    addedAt: integer("added_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.staffUserId] }), index("agency_staff_user_idx").on(t.staffUserId)],
+);
+
+/** Invitations to join an account's staff, by email; accepted at /invite by signing in with that address. */
+export const agencyInvites = sqliteTable(
+  "agency_invites",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    /** SHA-256 hex of the token in the invite link. */
+    tokenHash: text("token_hash").notNull().unique(),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [index("agency_invites_account_idx").on(t.accountId)],
+);
+
 /** A page's store settings: its refund policy (shown on every product and bought into) and Stripe Tax. */
 export const storeSettings = sqliteTable("store_settings", {
   pageId: text("page_id")
@@ -675,3 +896,168 @@ export const pageSecurity = sqliteTable("page_security", {
   changedBy: text("changed_by").notNull(),
   changedAt: integer("changed_at").notNull(),
 });
+
+/**
+ * API keys (services/apiKeys.ts): a person's keys for the REST API, each read-only or read and write, for chosen pages
+ * (api_key_pages) or every page they manage (all_pages). Only the SHA-256 of a key is kept; it's shown once. passkey_id
+ * is the passkey of the sign-in that made it: pages that require passkeys are reached only while that passkey is saved.
+ */
+export const apiKeys = sqliteTable(
+  "api_keys",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** The key's last 4 characters, to tell keys apart. */
+    hint: text("hint").notNull(),
+    /** SHA-256 hex of the key. */
+    hash: text("hash").notNull().unique(),
+    access: text("access", { enum: ["read", "write"] }).notNull(),
+    allPages: integer("all_pages", { mode: "boolean" }).notNull().default(false),
+    passkeyId: text("passkey_id"),
+    createdAt: integer("created_at").notNull(),
+    lastUsedAt: integer("last_used_at"),
+  },
+  (t) => [index("api_keys_user_idx").on(t.userId)],
+);
+
+/** The pages a key made for chosen pages reaches. Deleting a page takes it off its keys; the keys stay. */
+export const apiKeyPages = sqliteTable(
+  "api_key_pages",
+  {
+    keyId: text("key_id")
+      .notNull()
+      .references(() => apiKeys.id, { onDelete: "cascade" }),
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.keyId, t.pageId] }), index("api_key_pages_page_idx").on(t.pageId)],
+);
+
+/**
+ * Idempotency-Key on REST API writes (services/idempotency.ts): one row per person and key (id is a hash of both), the
+ * request it was used for (fingerprint: a hash of the method, path and body), and its answer once there is one. Kept
+ * 24 hours.
+ */
+export const apiIdempotency = sqliteTable(
+  "api_idempotency",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    fingerprint: text("fingerprint").notNull(),
+    /** The answer's status, or null while the request runs. */
+    status: integer("status"),
+    body: text("body"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("api_idempotency_created_idx").on(t.createdAt)],
+);
+
+/**
+ * Webhook endpoints an app made through the REST API with an OAuth grant (services/connectedApps.ts): the app, as it
+ * registered, and the person it acted for. Disconnecting the app in Settings → Connected apps removes them.
+ */
+export const webhookEndpointApps = sqliteTable(
+  "webhook_endpoint_apps",
+  {
+    endpointId: text("endpoint_id")
+      .primaryKey()
+      .references(() => webhookEndpoints.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientId: text("client_id").notNull(),
+    /** The app's name as it registered, kept for when the app is gone. */
+    clientName: text("client_name").notNull(),
+    grantId: text("grant_id").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("webhook_endpoint_apps_user_client_idx").on(t.userId, t.clientId)],
+);
+
+/**
+ * OAuth grants a person disconnected (Settings → Connected apps), kept until every token they could have issued has run
+ * out (services/revokedGrants.ts). The provider deletes a grant's tokens, but its storage can take a while to agree
+ * everywhere; this table refuses them at once, on /mcp and /api/v1.
+ */
+export const revokedGrants = sqliteTable(
+  "revoked_grants",
+  {
+    grantId: text("grant_id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    revokedAt: integer("revoked_at").notNull(),
+  },
+  (t) => [index("revoked_grants_at_idx").on(t.revokedAt)],
+);
+
+/**
+ * A page's own domain (services/domains.ts): one per page, a custom hostname in the deployment's Cloudflare for SaaS
+ * zone. `token` names the domain's own CNAME target (`<token>.<CUSTOM_DOMAINS_TARGET>`), so a record left from another
+ * connection can't put this page on someone else's domain. Live only once Cloudflare says active and the CNAME points
+ * at that target. A page that loses what covers its domain keeps it 30 days (grace_started_at, warned_at). Migration
+ * 0018; before it, no page has a domain.
+ */
+export const pageDomains = sqliteTable(
+  "page_domains",
+  {
+    pageId: text("page_id")
+      .primaryKey()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    /** Lowercase, punycode for international names: www.example.org. */
+    hostname: text("hostname").notNull().unique(),
+    /** 10 random base32 letters: the domain's CNAME target is `<token>.<CUSTOM_DOMAINS_TARGET>`. */
+    token: text("token").notNull(),
+    /** Cloudflare's id of the custom hostname, once it's made. */
+    cfId: text("cf_id"),
+    status: text("status", { enum: ["pending", "live"] }).notNull().default("pending"),
+    /** What stops a pending domain going live, in a sentence for the editor. */
+    problem: text("problem"),
+    /** The DNS company its nameservers look like (shared/domains.ts DnsCompanyId), or null. */
+    dnsCompany: text("dns_company"),
+    /** Who connected it: told by email if it never goes live. */
+    createdBy: text("created_by").notNull(),
+    /** Milliseconds. */
+    createdAt: integer("created_at").notNull(),
+    checkedAt: integer("checked_at"),
+    liveAt: integer("live_at"),
+    /** When the page lost what covers a domain (Pro, Agency or a domain plan): it keeps working 30 days from here. */
+    graceStartedAt: integer("grace_started_at"),
+    /** When the "stops working in 7 days" email went. */
+    warnedAt: integer("warned_at"),
+    /**
+     * When a live domain stopped working (a daily check found Cloudflare no longer serving it): it's pending again, and
+     * let go 7 days later unless it works by then. Null for a domain that's working, or never went live.
+     */
+    failingSince: integer("failing_since"),
+  },
+  (t) => [index("page_domains_checked_idx").on(t.checkedAt), index("page_domains_cf_idx").on(t.cfId)],
+);
+
+/**
+ * A page's domain plan: a yearly price that covers a custom domain on a page that has neither Pro nor Agency. Shaped
+ * like pro_plans and kept in step with Stripe the same way, by platform billing (billing/stripe/domain.ts), the only
+ * code that reads it besides a handover (services/members.ts). Migration 0018; before it, no page has one.
+ */
+export const domainPlans = sqliteTable(
+  "domain_plans",
+  {
+    pageId: text("page_id")
+      .primaryKey()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    customerId: text("customer_id").notNull(),
+    subscriptionId: text("subscription_id"),
+    /** Stripe's subscription status: on by Pro's rule (active or trialing, period not over, 3 days' grace). */
+    status: text("status").notNull(),
+    /** Milliseconds. */
+    currentPeriodEnd: integer("current_period_end"),
+    cancelAtPeriodEnd: integer("cancel_at_period_end", { mode: "boolean" }).notNull().default(false),
+  },
+  (t) => [index("domain_plans_subscription_idx").on(t.subscriptionId)],
+);

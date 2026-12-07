@@ -4,13 +4,13 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { normalizeHandle } from "../../shared/handles";
 import { getDb } from "../db/client";
-import { blocks, pageSettings, pages, socials } from "../db/schema";
+import { blocks, pageDomains, pageSettings, pages, socials } from "../db/schema";
 import type { AppEnv } from "../env";
 import { ServiceError } from "../errors";
 import { allow } from "../limits";
 import { isSameOrigin } from "../origin";
 import { contentSitemapXml, pagesSitemapXml, robotsTxt, serverCard, siteLlmsTxt, SITEMAP_LIMIT } from "../render/discovery";
-import { ConfirmActionPage, MessageFormPage, ReportFormPage, SwapFormPage, SwapSentPage, type SwapValues } from "../render/forms";
+import { ConfirmActionPage, HumanStepPage, MessageFormPage, ReportFormPage, SwapFormPage, SwapSentPage, type SwapValues } from "../render/forms";
 import { receiveSwap, swapCard } from "../services/contacts";
 import { HomePage } from "../render/home";
 import { llmsTxt, privateView, publicProfile } from "../render/machine";
@@ -26,16 +26,18 @@ import { readStoreSettings } from "../services/storeSettings";
 import { storeEnabled } from "../services/store";
 import { sellingTerms } from "../services/fees";
 import { kitPdf } from "../render/kitPdf";
-import { type C, html, notice, originOf, type Status, xml } from "./respond";
+import { type C, homePathOf, html, notice, originOf, type Status, xml } from "./respond";
 import { unsubscribeDigest } from "../services/digest";
 import { stopStartEmails } from "../services/startEmails";
 import { qrGif, qrSvg } from "../render/qr";
+import { domainsConfig } from "../services/hostnames";
 import { clickTarget, recordClick as recordEmailClick, recordOpen as recordEmailOpen } from "../services/emailLog";
 
 /** A 1x1 transparent GIF: the open pixel in tracked emails. */
 const OPEN_PIXEL = Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"), (ch) => ch.charCodeAt(0));
 import { sendNewSubscriber } from "../services/connections";
 import { acceptInvite, ACTIVE_PAGE_COOKIE, peekInvite } from "../services/members";
+import { acceptStaffInvite, peekStaffInvite } from "../services/staff";
 import { deviceOf, languagesOf } from "../../shared/personalize";
 import { checkPagePasscode, getPageByHandle, getPageById, type PageView, unlockLink } from "../services/pages";
 import { isLive } from "../../shared/blocks";
@@ -51,7 +53,8 @@ import { isPasskeySession, pageRequiresPasskey } from "../auth/passkeys";
 import { REMINDER_SAVED, remindMe } from "../services/releases";
 import { getStats, isBot, recordClick, recordQrScan, recordView } from "../services/stats";
 import { confirmSubscription, fileReport, peekSubscription, removeSubscription, sendMessage, SUBSCRIBE_SENT, subscribe } from "../services/visitors";
-import { isHuman, NOT_HUMAN, TURNSTILE_FIELD, type TurnstileAction } from "../services/turnstile";
+import { isHuman, NOT_HUMAN, TURNSTILE_FIELD, type TurnstileAction, turnstileSiteKey } from "../services/turnstile";
+import { liveDomainOf } from "../services/pageDomain";
 
 const country = (req: Request) => ((req as Request & { cf?: { country?: string } }).cf?.country ?? "").slice(0, 2);
 
@@ -63,18 +66,55 @@ function problem(e: unknown): { message: string; status: 400 | 404 | 429 } | nul
 }
 
 /**
+ * Whether a cross-site form post came from the page's own live domain (services/domains.ts): its Origin is exactly
+ * https://<that domain>. Browsers set Origin themselves, so another site can't claim it.
+ */
+async function fromOwnDomain(c: C): Promise<boolean> {
+  const origin = c.req.header("origin");
+  if (!origin || !origin.startsWith("https://") || isSameOrigin(c.req.raw)) return false;
+  let host: string;
+  try {
+    const url = new URL(origin);
+    if (url.origin !== origin) return false;
+    host = url.host;
+  } catch {
+    return false;
+  }
+  const db = getDb(c.env.DB);
+  const row = await db.select({ id: pages.id }).from(pages).where(eq(pages.handle, normalizeHandle(c.req.param("handle") ?? ""))).get();
+  return !!row && (await liveDomainOf(db, row.id)) === host;
+}
+
+/**
  * Form posts from our own pages only, with the honeypot empty, the visitor rate limit respected and the Turnstile check
  * passed (services/turnstile.ts). A turned-down check gets `again` (the form back, with what was typed) or a notice.
+ * Forms that a page's own domain shows (subscribe, remind) pass `fromDomain`: a post from that domain is taken too,
+ * and while Turnstile is on it gets that page instead (one more tap, here, with the check), since Turnstile can't run
+ * on the domain.
  */
-async function visitorForm(c: C, action: TurnstileAction, again?: (fields: Record<string, string>) => Response | Promise<Response>): Promise<Record<string, string> | Response> {
-  if (!isSameOrigin(c.req.raw)) return notice(c, "That didn't work", "Please use the form on the page.", 403);
+async function visitorForm(
+  c: C,
+  action: TurnstileAction,
+  again?: (fields: Record<string, string>) => Response | Promise<Response>,
+  fromDomain?: (fields: Record<string, string>) => Response | Promise<Response>,
+): Promise<Record<string, string> | Response> {
+  const own = !isSameOrigin(c.req.raw) && !!fromDomain && (await fromOwnDomain(c));
+  if (!isSameOrigin(c.req.raw) && !own) return notice(c, "That didn't work", "Please use the form on the page.", 403);
   const form = await c.req.parseBody();
   const fields = Object.fromEntries(Object.entries(form).flatMap(([k, v]) => (typeof v === "string" ? [[k, v]] : [])));
   if (fields.website) return notice(c, "Thanks", "Got it.");
   if (!(await allow(c.env.VISITOR_LIMITER, c.req.raw, "visitor"))) return notice(c, "Slow down", "Too many requests. Try again in a minute.", 429);
+  if (own) return turnstileSiteKey(c.env) ? fromDomain!(fields) : fields;
   if (!(await isHuman(c.env, fields[TURNSTILE_FIELD], c.req.raw, action))) return again ? again(fields) : notice(c, "That didn't work", "We couldn't check that you're a person. Go back and try again.", 403);
   return fields;
 }
+
+/** The step page for a form sent from the page's own domain while Turnstile is on (visitorForm's `fromDomain`). */
+const stepPage = (c: C, form: "subscribe" | "remind", button: string) => async (fields: Record<string, string>) => {
+  const page = await getPageByHandle(getDb(c.env.DB), c.req.param("handle") ?? "");
+  if (!page) return notice(c, "Page not found", "That page doesn't exist.", 404);
+  return html(c, <HumanStepPage origin={originOf(c)} page={page} action={`/${page.handle}/${form}`} fields={fields} button={button} />);
+};
 
 /** The media kit, when it's on and this visitor may see the page (a private page needs its passcode first). */
 async function openKit(c: C): Promise<{ page: PageView; numbers: KitNumbers } | Response> {
@@ -178,7 +218,7 @@ export const publicRoutes = new Hono<AppEnv>()
   .get("/robots.txt", (c) => c.text(robotsTxt(originOf(c))))
   .get("/llms.txt", (c) => {
     c.header("access-control-allow-origin", "*");
-    return c.text(siteLlmsTxt(originOf(c), storeEnabled(c.env) ? sellingTerms(c.env) : null, c.var.site));
+    return c.text(siteLlmsTxt(originOf(c), storeEnabled(c.env) ? sellingTerms(c.env) : null, c.var.site, new Date(), !!domainsConfig(c.env)));
   })
   .get("/.well-known/mcp/server-card.json", async (c) => {
     c.header("access-control-allow-origin", "*");
@@ -196,9 +236,13 @@ export const publicRoutes = new Hono<AppEnv>()
       exists(db.select({ id: socials.id }).from(socials).where(eq(socials.pageId, pages.id))),
     );
     const isPrivate = exists(db.select({ id: pageSettings.pageId }).from(pageSettings).where(and(eq(pageSettings.pageId, pages.id), sql`json_extract(${pageSettings.settingsJson}, '$.lock') is not null`)));
+    // A page with its own live domain is listed in that domain's sitemap instead.
+    const onItsDomain = exists(db.select({ id: pageDomains.pageId }).from(pageDomains).where(and(eq(pageDomains.pageId, pages.id), eq(pageDomains.status, "live"))));
     const list = (where: SQL | undefined) => db.select({ handle: pages.handle, updatedAt: pages.updatedAt }).from(pages).where(where).orderBy(pages.createdAt).limit(SITEMAP_LIMIT);
-    // Before migration 0003 there's no settings table, so no page can be private yet.
-    const rows = await list(and(hasContent, not(isPrivate))).catch(() => list(hasContent));
+    // Before migration 0018 there's no page_domains table, and before 0003 no settings table, so no page can be private.
+    const rows = await list(and(hasContent, not(isPrivate), not(onItsDomain)))
+      .catch(() => list(and(hasContent, not(isPrivate))))
+      .catch(() => list(hasContent));
     return xml(c, pagesSitemapXml(originOf(c), rows));
   })
   // A product's own page links here with ?product=<its slug>: the report is about that product (services/takedowns.ts).
@@ -290,13 +334,19 @@ export const publicRoutes = new Hono<AppEnv>()
     return c.redirect("/purchases", 303);
   })
 
-  // An invite to help manage a page, or to take it over (a handover): sign in with the invited address, then accept.
+  // An invite to help manage a page, to take it over (a handover), or to join an Agency account's staff: sign in with
+  // the invited address, then accept.
   .get("/invite", async (c) => {
     const token = c.req.query("t") ?? "";
     const db = getDb(c.env.DB);
     const invite = await peekInvite(db, token);
-    if (!invite) return notice(c, "Invite expired", "That invite has expired or was already used. Ask for a new one.", 404);
+    const staff = invite ? null : await peekStaffInvite(db, token);
+    if (!invite && !staff) return notice(c, "Invite expired", "That invite has expired or was already used. Ask for a new one.", 404);
     if (!(await sessionUserId(c))) return c.redirect(`/login?next=${encodeURIComponent(`/invite?t=${token}`)}`, 302);
+    if (!invite) {
+      const body = `${staff!.accountEmail} invited you to help run their pages on stomp.to. You'll have their role on every page they run, as an admin at most. They can remove you at any time.`;
+      return html(c, <ConfirmActionPage origin={originOf(c)} title={`Join ${staff!.accountEmail}'s team?`} body={body} action="/invite" token={token} button="Join the team" />);
+    }
     if (invite.role === "owner") {
       const body = `You'll own ${new URL(c.req.url).host}/${invite.handle} and what comes with it: the page and its settings, its stats, its subscribers and messages, and the people who help with it. Its current owner stays on as an admin, and can leave any time.`;
       return html(c, <ConfirmActionPage origin={originOf(c)} title={`Take over ${invite.pageName}?`} body={body} action="/invite" token={token} button="Accept the page" />);
@@ -309,8 +359,14 @@ export const publicRoutes = new Hono<AppEnv>()
     const userId = await sessionUserId(c);
     if (!userId) return c.redirect("/login", 302);
     const form = await c.req.parseBody();
+    const token = String(form.t ?? "");
     try {
-      const { pageId } = await acceptInvite(getDb(c.env.DB), userId, String(form.t ?? ""));
+      // A staff invite: off to every page they can help run now.
+      if (!(await peekInvite(getDb(c.env.DB), token)) && (await peekStaffInvite(getDb(c.env.DB), token))) {
+        await acceptStaffInvite(c.env, userId, token);
+        return c.redirect("/edit/pages", 302);
+      }
+      const { pageId } = await acceptInvite(c.env, userId, token);
       setCookie(c, ACTIVE_PAGE_COOKIE, pageId, { path: "/", httpOnly: true, secure: true, sameSite: "Lax", maxAge: 60 * 60 * 24 * 365 });
       return c.redirect("/edit", 302);
     } catch (e) {
@@ -347,7 +403,7 @@ export const publicRoutes = new Hono<AppEnv>()
   .post("/s/remove", async (c) => {
     const form = await c.req.parseBody();
     try {
-      const sub = await removeSubscription(getDb(c.env.DB), String(form.t ?? ""));
+      const sub = await removeSubscription(c.env, String(form.t ?? ""));
       return notice(c, "Removed", `Your address is off ${sub.pageName}'s list. If they already exported it, ask them to remove it too.`);
     } catch (e) {
       if (!(e instanceof ServiceError)) throw e;
@@ -509,7 +565,7 @@ export const publicRoutes = new Hono<AppEnv>()
     if (!page) return c.text("Not found", 404);
     if (page.settings.private && !(await isPageOwner(c, db, page.id))) {
       const expected = await unlockCookieValue(page.id, (await readSettings(db, page.id)).stored);
-      if (!expected || getCookie(c, unlockCookieName(page.id)) !== expected) return c.redirect(`/${page.handle}`, 302);
+      if (!expected || getCookie(c, unlockCookieName(page.id)) !== expected) return c.redirect(homePathOf(c, page.handle), 302);
     }
     const block = page.blocks.find((b) => b.type === "contact" && isLive(b));
     if (!block || block.type !== "contact") return c.text("Not found", 404);
@@ -609,7 +665,7 @@ export const publicRoutes = new Hono<AppEnv>()
     return c.text(llmsTxt(page, originOf(c)));
   })
   .post("/:handle/subscribe", async (c) => {
-    const fields = await visitorForm(c, "subscribe");
+    const fields = await visitorForm(c, "subscribe", undefined, stepPage(c, "subscribe", "Subscribe"));
     if (fields instanceof Response) return fields;
     const page = await getPageByHandle(getDb(c.env.DB), c.req.param("handle"));
     if (!page) return notice(c, "Page not found", "That page doesn't exist.", 404);
@@ -623,7 +679,7 @@ export const publicRoutes = new Hono<AppEnv>()
     return notice(c, "Almost there", SUBSCRIBE_SENT, 200, `@${page.handle}`);
   })
   .post("/:handle/remind", async (c) => {
-    const fields = await visitorForm(c, "remind");
+    const fields = await visitorForm(c, "remind", undefined, stepPage(c, "remind", "Remind me"));
     if (fields instanceof Response) return fields;
     const db = getDb(c.env.DB);
     const page = await getPageByHandle(db, c.req.param("handle"));
@@ -710,10 +766,12 @@ export const publicRoutes = new Hono<AppEnv>()
     if (!(await allow(c.env.VISITOR_LIMITER, c.req.raw, `unlock:${page.id}`))) return notice(c, "Slow down", "Too many tries. Wait a minute and try again.", 429);
     const form = await c.req.parseBody();
     const code = typeof form.code === "string" ? form.code.slice(0, 64) : "";
-    if (!code || !(await checkPagePasscode(db, page.id, code))) return c.redirect(`/${page.handle}?wrong=1`, 303);
+    // On the page's own domain its address is "/", and the cookie goes with that.
+    const home = homePathOf(c, page.handle);
+    if (!code || !(await checkPagePasscode(db, page.id, code))) return c.redirect(`${home}?wrong=1`, 303);
     const value = await unlockCookieValue(page.id, (await readSettings(db, page.id)).stored);
-    if (value) setCookie(c, unlockCookieName(page.id), value, { path: `/${page.handle}`, httpOnly: true, secure: true, sameSite: "Lax", maxAge: 60 * 60 * 24 * 365 });
-    return c.redirect(`/${page.handle}`, 303);
+    if (value) setCookie(c, unlockCookieName(page.id), value, { path: home, httpOnly: true, secure: true, sameSite: "Lax", maxAge: 60 * 60 * 24 * 365 });
+    return c.redirect(home, 303);
   })
   // A locked link: the right code sends the visitor on (and counts the click); a wrong one goes back to
   // the page with the code field open and a note. Tries are rate-limited per visitor.
@@ -726,7 +784,7 @@ export const publicRoutes = new Hono<AppEnv>()
     const form = await c.req.parseBody();
     const code = typeof form.code === "string" ? form.code.slice(0, 64) : "";
     const url = code ? await unlockLink(db, page.id, blockId, code) : null;
-    if (!url) return c.redirect(`/${page.handle}?unlock=${encodeURIComponent(blockId)}#b-${encodeURIComponent(blockId)}`, 303);
+    if (!url) return c.redirect(`${homePathOf(c, page.handle)}?unlock=${encodeURIComponent(blockId)}#b-${encodeURIComponent(blockId)}`, 303);
     c.executionCtx.waitUntil(recordClick(db, page.id, blockId, country(c.req.raw)));
     return c.redirect(withUtm(url, page.settings.utm), 303);
   })
@@ -739,7 +797,7 @@ export const publicRoutes = new Hono<AppEnv>()
       if (!isBot(c.req.header("user-agent")) && (await allow(c.env.HIT_LIMITER, c.req.raw, page.id))) c.executionCtx.waitUntil(recordQrScan(db, page.id, country(c.req.raw)));
       const clean = new URL(c.req.url);
       clean.searchParams.delete("src");
-      return c.redirect(clean.pathname + clean.search, 302);
+      return c.redirect(homePathOf(c, page.handle) + clean.search, 302);
     }
     const preview = c.req.query("preview") === "1";
     // A private page shows its front door until this device has the passcode (the owner's preview always opens).

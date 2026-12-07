@@ -58,6 +58,7 @@ ul{margin:0 0 24px;padding-left:20px;color:#333;line-height:1.7}.page{font-weigh
             <li>change your name, bio and look</li>
             <li>add, edit, reorder and remove links and social icons</li>
             <li>read your page analytics</li>
+            <li>on pages where you're the owner or an admin: read your subscribers, messages, contacts and sales, and send new ones to an address it chooses (webhooks)</li>
           </ul>
           {props.closed.length > 0 && (
             <p class="warn">
@@ -74,7 +75,7 @@ ul{margin:0 0 24px;padding-left:20px;color:#333;line-height:1.7}.page{font-weigh
               Allow
             </button>
           </div>
-          <p class="note">You'll be sent back to {props.redirectHost}. You can disconnect anytime from your AI app.</p>
+          <p class="note">You'll be sent back to {props.redirectHost}. You can disconnect it anytime in Settings → Connected apps.</p>
         </form>
       </body>
     </html>

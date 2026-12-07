@@ -17,6 +17,7 @@ import { sendMail } from "./mail";
 import { boughtWhat, purchaseCodeMail } from "./orderMail";
 import { storeRead } from "./store";
 import { emailSchema } from "./visitors";
+import { linkOrigin } from "../origin";
 
 export const CODE_MINUTES = 15;
 const CODE_MS = CODE_MINUTES * 60_000;
@@ -46,6 +47,8 @@ const BOUGHT = "status NOT IN ('open', 'failed')";
  * only in DEV_MODE, where no email goes.
  */
 export async function requestCode(env: Env, email: string, origin: string, now = Date.now()): Promise<{ devCode?: string }> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const bought = await env.DB.prepare(`SELECT 1 AS yes FROM orders WHERE buyer_email = ? AND ${BOUGHT} LIMIT 1`).bind(email).first();
   if (!bought) return {};
   const code = sixDigits();

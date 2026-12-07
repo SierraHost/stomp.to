@@ -12002,7 +12002,7 @@ exports[`existing pages render exactly as they did before the business card work
         <li class="product"><a class="pcard" href="/anaruiz/p/brand-starter-guide" data-b="b-product"><img class="pimg" src="/media/gallery/page-golden/p1.webp" alt="The guide&#39;s cover" width="72" height="72" loading="lazy" decoding="async"/><span class="pinfo"><span class="ptitle">Brand starter guide</span><span class="pprice">$12.00</span></span><span class="pbuy">Buy</span></a></li>
       </ul>
       <section class="reach" aria-label="Stay in touch with Ana Ruiz">
-        <form class="sub" method="post" action="/anaruiz/subscribe"><input type="email" name="email" placeholder="Your email" aria-label="Your email" autocomplete="email" required="" maxlength="254"/><input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true"/><button type="submit">Get updates</button></form>
+        <form class="sub" method="post" action="https://stomp.to/anaruiz/subscribe"><input type="email" name="email" placeholder="Your email" aria-label="Your email" autocomplete="email" required="" maxlength="254"/><input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true"/><button type="submit">Get updates</button></form>
         <a class="msg" href="/anaruiz/message">Send Ana Ruiz a message</a>
       </section>
       <footer class="foot"><a class="badge" href="https://stomp.to/?ref=anaruiz">Made with stomp.to</a><a class="report" href="/report?handle=anaruiz">Report</a></footer>
@@ -13992,7 +13992,7 @@ exports[`existing pages render exactly as they did before the business card work
           <details>
             <summary><span class="cover" aria-hidden="true">♪</span><span class="what"><b>Next Single</b><small>Ana Ruiz · <time datetime="2026-12-20T18:00:00.000Z" data-countdown="">Out Dec 20</time></small></span><span class="listen">Remind me</span></summary>
             <div class="services">
-              <form class="remind" method="post" action="/anaruiz/remind">
+              <form class="remind" method="post" action="https://stomp.to/anaruiz/remind">
                 <input type="hidden" name="block" value="f-1"/>
                 <div class="sub"><input type="email" name="email" placeholder="Your email" aria-label="Your email, for one reminder when Next Single is out" autocomplete="email" required="" maxlength="254"/><button type="submit">Remind me</button></div>
                 <label class="also"><input type="checkbox" name="updates" value="1"/><span>Also get updates from Ana Ruiz</span></label>
@@ -14006,7 +14006,7 @@ exports[`existing pages render exactly as they did before the business card work
         <li class="contact"><a class="link" href="/anaruiz/contact.vcf" data-b="f-2" data-contact="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"></path></svg><span>Save contact</span></a><dialog id="contact-sheet" class="vnote contact-sheet" aria-labelledby="contact-sheet-name"><b id="contact-sheet-name">Ana Ruiz</b><ul><li><a href="mailto:ana@acme.example">Email ana@acme.example</a><button type="button" data-copy="ana@acme.example">Copy</button></li></ul><p class="contact-tip">Open this page in your browser to save the contact: tap ⋯ → Open in browser.</p><form method="dialog"><button>Close</button></form></dialog></li>
       </ul>
       <section class="reach" aria-label="Stay in touch with Ana Ruiz">
-        <form class="sub sub-phone" method="post" action="/anaruiz/subscribe">
+        <form class="sub sub-phone" method="post" action="https://stomp.to/anaruiz/subscribe">
           <input type="email" name="email" placeholder="Your email" aria-label="Your email" autocomplete="email" required="" maxlength="254"/>
           <div class="tel">
             <select name="dial" aria-label="Country code">

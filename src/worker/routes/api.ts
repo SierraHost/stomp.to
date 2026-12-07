@@ -3,7 +3,7 @@ import { type Context, Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import { z } from "zod";
 import {
-  blockInputSchema, blockPatchSchema, GALLERY_PHOTOS_PER_UPLOAD, handleInputSchema, LIMITS, profileUpdateSchema, reorderSchema, settingsPatchSchema, socialInputSchema,
+  blockPatchSchema, GALLERY_PHOTOS_PER_UPLOAD, handleInputSchema, LIMITS, profileUpdateSchema, reorderSchema, settingsPatchSchema, socialInputSchema,
 } from "../../shared/schema";
 import { applyThemePatch } from "../../shared/themes";
 import { requireUser } from "../auth/session";
@@ -20,18 +20,17 @@ import { aiOf, buildFromDescription } from "../services/ai";
 import { aiPhotosLeft, makeAiPhoto } from "../services/aiPhoto";
 import { AI_PHOTO_DESCRIPTION_MAX, AI_PHOTO_STYLE_IDS } from "../../shared/aiPhoto";
 import { kitPatchSchema } from "../../shared/kit";
-import { connectionInputSchema } from "../../shared/connections";
-import { addConnection, connectionsReady, listConnections, removeConnection, testConnection } from "../services/connections";
+import { connectionInputSchema, connectionOptionsSchema } from "../../shared/connections";
+import { connectionsWithProgress, sendEveryoneSoFar } from "../services/backfill";
+import {
+  addConnection, type ConnectionActor, connectionsReady, connectionsRemovedFrom, contactKindsReady, countedConnections, removeConnection, restoreConnection, testConnection, updateConnection,
+} from "../services/connections";
 import { latestSummary } from "../services/digest";
 import { importFromLinktree } from "../services/importer";
 import { startCardPage, startChurchPage } from "../services/starters";
-import { resolveApp } from "../services/apps";
-import { buildFeed } from "../services/feeds";
-import { buildShop, readStore, shopItemViews } from "../services/shops";
+import { readStore, shopItemViews } from "../services/shops";
 import { allow } from "../limits";
-import { resolveBook } from "../services/books";
-import { resolveMusic } from "../services/music";
-import { newRelease, pendingReminders } from "../services/releases";
+import { pendingReminders } from "../services/releases";
 import { checkVerification, removeVerification, startVerification, verifyState } from "../services/verify";
 import { requireStoreReady, storeEnabled, storeReady } from "../services/store";
 import { disconnectSeller, NOT_CONNECTED, onboardingLink, sellerStatus } from "../services/sellers";
@@ -39,14 +38,26 @@ import { addDiscount, discountInputSchema, listDiscounts, removeDiscount } from 
 import { DEFAULT_STORE_SETTINGS, readStoreSettings, storeSettingsPatchSchema, taxProblem, updateStoreSettings } from "../services/storeSettings";
 import { addProductFile, removeProductFile, withoutSales } from "../services/products";
 import { listQuerySchema, listSales, markShipped, resendSale, saleEvidence, shippedInputSchema } from "../services/sales";
-import { NO_PRO, platformBilling } from "../billing";
+import { NO_PRO, platformBilling, PRO_RETURN_SCREENS } from "../billing";
 import { sellingTerms } from "../services/fees";
 import { contactEmail } from "../services/mail";
+import { limitsFor, pageDeliveryKey, pageLimits } from "../services/plans";
+import { usageToday } from "../services/usage";
+import { connectDomain, domainPlanCheckout, domainPlanPortal, domainState, removeDomain } from "../services/domains";
+import { domainsConfig } from "../services/hostnames";
+import { accountPlan } from "../services/accountPlan";
+import { listMyPages } from "../services/dashboard";
+import { inviteStaff, leaveAgency, listStaff, removeStaff, revokeStaffInvite, staffAccountsOf, staffLimit } from "../services/staff";
+import { pageUsage } from "../services/planUsage";
+import { addBlockFromInput } from "../services/blockInput";
+import { apiKeysReady, createApiKey, listApiKeys, revokeApiKey } from "../services/apiKeys";
+import { CONNECTED_APP_CAN, disconnectApp, listConnectedApps } from "../services/connectedApps";
+import { addEndpoint, emitPageChange, listDeliveries, listEndpoints, removeEndpoint, sendTest, updateEndpoint, webhooksReady, type Actor } from "../services/webhooks";
 import { VERIFY_PLATFORMS } from "../../shared/verify";
 import * as svc from "../services/pages";
 import { getCookie, setCookie } from "hono/cookie";
 import {
-  ACTIVE_PAGE_COOKIE, accessiblePages, canAdmin, cancelHandover, changeMember, describeChange, handoverInputSchema, invitePerson, inviteInputSchema, listPeople, logActivity, offerHandover,
+  ACTIVE_PAGE_COOKIE, accessiblePages, canAdmin, cancelHandover, changeMember, clientPagesOf, describeChange, handoverInputSchema, invitePerson, inviteInputSchema, isPageContentChange, listPeople, logActivity, offerHandover,
   pickPage, recentActivity, revokeInvite,
 } from "../services/members";
 import { listMessages, listSubscribers, setVisitorSettings, subscribersCsv } from "../services/visitors";
@@ -60,29 +71,45 @@ import { CONTACT_LIMITS } from "../../shared/contacts";
  */
 const requirePage = createMiddleware<AppEnv>(async (c, next) => {
   const database = getDb(c.env.DB);
-  // One round of reads, side by side: the pages this person manages, which of them require passkeys, and whether
-  // this session was signed in with one.
-  const [list, lockedPages, passkeySession] = await Promise.all([accessiblePages(database, c.var.userId), passkeyPageIds(database, c.var.userId), isPasskeySession(database, c.var.sessionId)]);
+  // Two rounds of reads: the person's Agency staff links and whether this session was signed in with a passkey; then,
+  // with the links read once, the pages this person manages and which of them require passkeys.
+  const [links, passkeySession] = await Promise.all([staffAccountsOf(database, c.var.userId), isPasskeySession(database, c.var.sessionId)]);
+  const [list, lockedPages] = await Promise.all([accessiblePages(database, c.var.userId, links), passkeyPageIds(database, c.var.userId, links)]);
   // The page being worked on: the one picked in the editor (if this person may manage it), else their own.
   const active = pickPage(list, getCookie(c, ACTIVE_PAGE_COOKIE));
   if (!active) throw new ServiceError("no_page");
   if (lockedPages.has(active.pageId) && !passkeySession) throw new ServiceError("passkey_required");
   c.set("pageId", active.pageId);
   c.set("role", active.role);
+  c.set("staffOf", active.staffOf);
   await next();
 });
 
+/** What Agency staff hear when they try what only the agency's own account can do on a client page. */
+export const STAFF_NO_PRO = "Only the agency's own account can buy or manage Pro for a client page.";
+/** Staff reach client pages, whose domain the agency covers: a domain plan there is the page's own owner's business. */
+export const STAFF_NO_DOMAIN_PLAN = "Agency staff can't buy or manage a client page's domain plan.";
+
 /**
- * Settings, subscribers, messages, connections and product files are for the owner and admins; editors change
+ * Settings, the custom domain, subscribers, messages, connections, webhooks and product files are for the owner and admins; editors change
  * content and look (services/pages.ts and services/products.ts check the same for products).
  */
-const ADMIN_ONLY = [/^\/store/, /^\/connections/, /^\/kit/, /^\/settings/, /^\/share-image/, /^\/visitors/, /^\/subscribers\.csv/, /^\/blocks\/[^/]+\/(files|removal)/, /^\/contacts/];
+const ADMIN_ONLY = [/^\/store/, /^\/domain/, /^\/connections/, /^\/webhooks/, /^\/kit/, /^\/settings/, /^\/share-image/, /^\/visitors/, /^\/subscribers\.csv/, /^\/blocks\/[^/]+\/(files|removal)/, /^\/contacts/];
 const roleGate = createMiddleware<AppEnv>(async (c, next) => {
   const path = c.req.path.replace(/^\/api\/page/, "");
   if (!canAdmin(c.var.role) && ADMIN_ONLY.some((re) => re.test(path))) throw new ServiceError("unauthorized", "Only the page's owner or an admin can do that.");
   await next();
-  // Every change is remembered with who made it (shown under People).
-  if (c.req.method !== "GET" && c.res.status < 400) c.executionCtx.waitUntil(logActivity(getDb(c.env.DB), c.var.pageId, c.var.userId, describeChange(c.req.method, c.req.path)));
+  // Every change is remembered with who made it (shown under People), and one visitors can see goes to the page's
+  // webhooks (page.changed).
+  if (c.req.method !== "GET" && c.res.status < 400) {
+    const action = describeChange(c.req.method, c.req.path);
+    c.executionCtx.waitUntil(
+      Promise.all([
+        logActivity(getDb(c.env.DB), c.var.pageId, c.var.userId, action),
+        isPageContentChange(c.req.method, c.req.path) ? emitPageChange(c.env, c.var.pageId, { action, userId: c.var.userId, via: "editor" }) : null,
+      ]),
+    );
+  }
 });
 
 /** Editors see no sales: product sold counts come out of every answer they get. */
@@ -98,6 +125,12 @@ const hideSalesFromEditors = createMiddleware<AppEnv>(async (c, next) => {
 });
 
 const db = (c: { env: AppEnv["Bindings"] }) => getDb(c.env.DB);
+
+/** Who is adding or changing a connection: a passkey sign-in lets one that covers several pages reach pages requiring passkeys. */
+const connectionActor = async (c: Context<AppEnv>): Promise<ConnectionActor> => ({ userId: c.var.userId, passkey: await isPasskeySession(db(c), c.var.sessionId) });
+
+/** Who is asking, on which page, for the services that check it themselves (webhooks). */
+const actorOf = (c: Context<AppEnv>): Actor => ({ pageId: c.var.pageId, userId: c.var.userId, role: c.var.role });
 
 /** Scan photos: the phone shrinks them first, so 2 MB each is plenty. */
 const SCAN_PHOTO_BYTES = 2_000_000;
@@ -132,9 +165,9 @@ async function requireStoreOwner(c: Context<AppEnv>) {
 const page = new Hono<AppEnv>()
   .use(requireUser, requirePage, roleGate, hideSalesFromEditors)
   .get("/people", async (c) => {
-    const { people, invites, handover } = await listPeople(db(c), c.var.pageId);
+    const { people, invites, handover, staff } = await listPeople(db(c), c.var.pageId);
     const admin = canAdmin(c.var.role);
-    return c.json({ role: c.var.role, me: c.var.userId, people, invites: admin ? invites : [], handover: admin ? handover : null, activity: await recentActivity(db(c), c.var.pageId) });
+    return c.json({ role: c.var.role, me: c.var.userId, people, invites: admin ? invites : [], handover: admin ? handover : null, staff, activity: await recentActivity(db(c), c.var.pageId) });
   })
   // Handing the page to a new owner, who accepts by email (services/members.ts): for the owner alone.
   .post("/handover", async (c) => {
@@ -148,15 +181,15 @@ const page = new Hono<AppEnv>()
   })
   .post("/people", async (c) => {
     if (!canAdmin(c.var.role)) throw new ServiceError("unauthorized", "Only the page's owner or an admin can invite people.");
-    return c.json(await invitePerson(c.env, c.var.pageId, c.var.userId, inviteInputSchema.parse(await c.req.json()), new URL(c.req.url).origin));
+    return c.json(await invitePerson(c.env, c.var.pageId, c.var.userId, inviteInputSchema.parse(await c.req.json()), new URL(c.req.url).origin, { viaStaff: !!c.var.staffOf }));
   })
   .patch("/people/:userId", async (c) => {
     const { role } = z.object({ role: z.enum(["editor", "admin"]) }).parse(await c.req.json());
-    await changeMember(db(c), c.var.pageId, { userId: c.var.userId, role: c.var.role }, c.req.param("userId"), { role });
+    await changeMember(db(c), c.var.pageId, { userId: c.var.userId, role: c.var.role, staffOf: c.var.staffOf }, c.req.param("userId"), { role });
     return c.json({ ok: true });
   })
   .delete("/people/:userId", async (c) => {
-    await changeMember(db(c), c.var.pageId, { userId: c.var.userId, role: c.var.role }, c.req.param("userId"), "remove");
+    await changeMember(db(c), c.var.pageId, { userId: c.var.userId, role: c.var.role, staffOf: c.var.staffOf }, c.req.param("userId"), "remove");
     return c.json({ ok: true });
   })
   .delete("/invites/:id", async (c) => {
@@ -188,32 +221,7 @@ const page = new Hono<AppEnv>()
     const { show } = z.object({ show: z.boolean() }).parse(await c.req.json());
     return c.json(await svc.setShowBadge(db(c), c.var.pageId, show));
   })
-  .post("/blocks", async (c) => {
-    const body = (await c.req.json()) as Record<string, unknown>;
-    const position = z.enum(["top", "bottom"]).default("top").parse(body.position);
-    const input = blockInputSchema.parse(body);
-    if (input.type !== "music" && input.type !== "app" && input.type !== "feed" && input.type !== "book" && input.type !== "shop") return c.json(await svc.addBlock(db(c), c.var.pageId, input, position, c.env.MEDIA, c.var.role));
-    // Checked before the slow lookup below (addBlock checks again as it saves).
-    if ((await svc.editorBlockCount(db(c), c.var.pageId)) >= LIMITS.blocks) throw new ServiceError("limit_reached", `A page can have at most ${LIMITS.blocks} blocks.`);
-    if (input.type === "book") {
-      const book = await resolveBook(c.env.MEDIA, c.var.pageId, input.url);
-      return c.json(await svc.addBlock(db(c), c.var.pageId, { type: "book", startsAt: input.startsAt, endsAt: input.endsAt, spotlight: input.spotlight, ...book }, position));
-    }
-    if (input.type === "shop") {
-      const shop = await buildShop(c.env.MEDIA, c.var.pageId, input, db(c));
-      return c.json(await svc.addBlock(db(c), c.var.pageId, { type: "shop", startsAt: input.startsAt, endsAt: input.endsAt, ...shop }, position));
-    }
-    if (input.type === "feed") {
-      const feed = await buildFeed(c.env.MEDIA, c.var.pageId, input);
-      return c.json(await svc.addBlock(db(c), c.var.pageId, { type: "feed", startsAt: input.startsAt, endsAt: input.endsAt, ...feed }, position));
-    }
-    if (input.type === "app") {
-      const app = await resolveApp(c.env, c.var.pageId, input.url, input.otherUrl);
-      return c.json(await svc.addBlock(db(c), c.var.pageId, { type: "app", startsAt: input.startsAt, endsAt: input.endsAt, ...app }, position));
-    }
-    const music = input.url ? await resolveMusic(c.env, c.var.pageId, input.url) : newRelease(input);
-    return c.json(await svc.addBlock(db(c), c.var.pageId, { ...input, ...music }, position));
-  })
+  .post("/blocks", async (c) => c.json((await addBlockFromInput(c.env, c.var.pageId, await c.req.json(), c.var.role)).page))
   .put("/blocks/order", async (c) => c.json(await svc.reorderBlocks(db(c), c.var.pageId, reorderSchema.parse(await c.req.json()).ids)))
   .patch("/blocks/:id", async (c) =>
     c.json(await svc.updateBlock(db(c), c.var.pageId, c.req.param("id"), blockPatchSchema.parse(await c.req.json()), c.env.MEDIA, c.var.role)),
@@ -371,13 +379,39 @@ const page = new Hono<AppEnv>()
   // where the deployment sells it (services/fees.ts). Owners and admins buy it on Stripe's checkout and manage it in
   // Stripe's portal (roleGate refuses editors); the portal stays open to pages that have Pro after it stops selling.
   .post("/store/pro/checkout", async (c) => {
+    if (c.var.staffOf) throw new ServiceError("unauthorized", STAFF_NO_PRO);
     await requireStoreTables(c);
     if (!sellingTerms(c.env).pro) throw new ServiceError("not_ready", "Pro isn't available yet.");
-    return c.json(await platformBilling(c.env).startCheckout({ pageId: c.var.pageId, userId: c.var.userId, origin: new URL(c.req.url).origin }));
+    // The screen Stripe sends the buyer back to: a name from the list, never an address (Settings → Selling unless said).
+    const body = await c.req.text();
+    const { back } = z.object({ back: z.enum(PRO_RETURN_SCREENS).optional() }).parse(body.trim() ? JSON.parse(body) : {});
+    return c.json(await platformBilling(c.env).startCheckout({ pageId: c.var.pageId, userId: c.var.userId, origin: new URL(c.req.url).origin, back }));
   })
   .post("/store/pro/portal", async (c) => {
+    if (c.var.staffOf) throw new ServiceError("unauthorized", STAFF_NO_PRO);
     await requireStoreTables(c);
     return c.json(await platformBilling(c.env).openPortal({ pageId: c.var.pageId, origin: new URL(c.req.url).origin }));
+  })
+  // The page's own domain (services/domains.ts), for owners and admins (roleGate refuses editors): 404 while custom
+  // domains are off on this site.
+  .get("/domain", async (c) => c.json(await domainState(c.env, c.var.pageId)))
+  .put("/domain", async (c) => {
+    const { hostname } = z.object({ hostname: z.string().max(300) }).parse(await c.req.json());
+    return c.json(await connectDomain(c.env, c.var.pageId, c.var.userId, hostname));
+  })
+  .delete("/domain", async (c) => {
+    await removeDomain(c.env, c.var.pageId);
+    return c.json(await domainState(c.env, c.var.pageId));
+  })
+  // The domain plan (platform billing): a yearly price that covers a custom domain on a page no Agency account covers.
+  // Owners and admins buy it on Stripe's checkout and manage it in Stripe's portal (roleGate refuses editors).
+  .post("/domain/plan/checkout", async (c) => {
+    if (c.var.staffOf) throw new ServiceError("unauthorized", STAFF_NO_DOMAIN_PLAN);
+    return c.json(await domainPlanCheckout(c.env, { pageId: c.var.pageId, userId: c.var.userId, origin: new URL(c.req.url).origin }));
+  })
+  .post("/domain/plan/portal", async (c) => {
+    if (c.var.staffOf) throw new ServiceError("unauthorized", STAFF_NO_DOMAIN_PLAN);
+    return c.json(await domainPlanPortal(c.env, { pageId: c.var.pageId, origin: new URL(c.req.url).origin }));
   })
   .post("/store/connect", async (c) => {
     await requireStoreOwner(c);
@@ -387,13 +421,41 @@ const page = new Hono<AppEnv>()
     await requireStoreOwner(c);
     return c.json({ ready: true, ...(await disconnectSeller(db(c), c.var.pageId)) });
   })
-  .get("/connections", async (c) => c.json({ ready: await connectionsReady(c.env), connections: await listConnections(db(c), c.var.pageId) }))
-  .post("/connections", async (c) => c.json(await addConnection(c.env, c.var.pageId, connectionInputSchema.parse(await c.req.json()))))
-  .post("/connections/:id/test", async (c) => c.json(await testConnection(c.env, c.var.pageId, c.req.param("id"))))
+  // What the page uses of its plan's limits (Settings → Usage), for anyone who manages it.
+  .get("/usage", async (c) => c.json(await pageUsage(c.env, c.var.pageId, c.var.userId)))
+  // limit: how many the page's plan allows (services/plans.ts), so the editor knows when to stop offering more.
+  .get("/connections", async (c) => {
+    const [ready, contactsReady, connections, removed, { limits }] = await Promise.all([
+      connectionsReady(c.env),
+      contactKindsReady(c.env),
+      connectionsWithProgress(c.env, c.var.pageId, c.var.userId, new URL(c.req.url).origin),
+      connectionsRemovedFrom(db(c), c.var.pageId, c.var.userId),
+      pageLimits(c.env, c.var.pageId),
+    ]);
+    return c.json({ ready, connections, removed, limit: limits.connections, counted: await countedConnections(c.env, c.var.pageId), contactsReady });
+  })
+  .post("/connections", async (c) => c.json(await addConnection(c.env, c.var.pageId, connectionInputSchema.parse(await c.req.json()), await connectionActor(c))))
+  .patch("/connections/:id", async (c) => c.json(await updateConnection(c.env, c.var.pageId, c.req.param("id"), connectionOptionsSchema.parse(await c.req.json()), await connectionActor(c))))
+  .post("/connections/:id/send-all", async (c) => c.json(await sendEveryoneSoFar(c.env, c.var.pageId, c.req.param("id"), await connectionActor(c), new URL(c.req.url).origin)))
+  .post("/connections/:id/restore", async (c) => c.json(await restoreConnection(c.env, c.var.pageId, c.req.param("id"), c.var.userId)))
+  .post("/connections/:id/test", async (c) => c.json(await testConnection(c.env, c.var.pageId, c.req.param("id"), c.var.userId)))
   .delete("/connections/:id", async (c) => {
-    await removeConnection(db(c), c.var.pageId, c.req.param("id"));
+    return c.json({ ok: true, removedFrom: await removeConnection(db(c), c.var.pageId, c.req.param("id"), c.var.userId) });
+  })
+  // Webhooks (services/webhooks.ts): the page's events, signed, to addresses its owner or an admin picks. limit is how
+  // many the plan allows, and deliveries what the page has sent today of its daily number.
+  .get("/webhooks", async (c) => {
+    const [ready, endpoints, { limits }, today] = await Promise.all([webhooksReady(c.env), listEndpoints(c.env, actorOf(c)), pageLimits(c.env, c.var.pageId), usageToday(db(c), pageDeliveryKey(c.var.pageId))]);
+    return c.json({ ready, endpoints, limit: limits.webhookEndpoints, deliveries: { today, limit: limits.webhookDeliveriesPerDay } });
+  })
+  .post("/webhooks", async (c) => c.json(await addEndpoint(c.env, actorOf(c), await c.req.json())))
+  .patch("/webhooks/:id", async (c) => c.json(await updateEndpoint(c.env, actorOf(c), c.req.param("id"), await c.req.json())))
+  .delete("/webhooks/:id", async (c) => {
+    await removeEndpoint(c.env, actorOf(c), c.req.param("id"));
     return c.json({ ok: true });
   })
+  .post("/webhooks/:id/test", async (c) => c.json(await sendTest(c.env, actorOf(c), c.req.param("id"))))
+  .get("/webhooks/:id/deliveries", async (c) => c.json({ deliveries: await listDeliveries(c.env, actorOf(c), c.req.param("id")) }))
   .patch("/kit", async (c) => c.json(await svc.updateKit(db(c), c.var.pageId, kitPatchSchema.parse(await c.req.json()))))
   // The verified badge: pick a profile or website, get a code, then check (services/verify.ts).
   // These need only the page's social icons (what can be verified), not the whole page.
@@ -490,7 +552,7 @@ const page = new Hono<AppEnv>()
     const body = (await c.req.json()) as Record<string, unknown>;
     const source = z.enum(["manual", "message", "scan"], { error: "Contacts are added by hand, from a message or from a scan." }).default("manual").parse(body.source);
     const { sourceDetail, swapBack } = z.object({ sourceDetail: z.string().max(CONTACT_LIMITS.sourceDetail).nullish(), swapBack: z.boolean().optional() }).parse(body);
-    const contact = await addContact(db(c), c.var.pageId, body, source, { sourceDetail: source === "scan" ? sourceDetail : null });
+    const contact = await addContact(c.env, c.var.pageId, body, source, { sourceDetail: source === "scan" ? sourceDetail : null });
     if (source !== "scan" || !swapBack || !sourceDetail) return c.json(contact);
     const page = await svc.getPageById(db(c), c.var.pageId);
     const back = await sendCardBack(c.env, page, sourceDetail, new URL(c.req.url).origin);
@@ -566,15 +628,26 @@ const page = new Hono<AppEnv>()
   .get("/summary", async (c) => c.json({ summary: await latestSummary(db(c), c.var.pageId) }))
   .delete("/avatar", async (c) => c.json(await svc.setAvatar(db(c), c.env.MEDIA, c.var.pageId, null)));
 
+const staffInputSchema = z.object({ email: z.string().trim().toLowerCase().max(254).pipe(z.email("Enter a valid email address.")) });
+
 const rememberPage = (c: Context<AppEnv>, pageId: string) => setCookie(c, ACTIVE_PAGE_COOKIE, pageId, { path: "/", httpOnly: true, secure: true, sameSite: "Lax", maxAge: 60 * 60 * 24 * 365 });
 
 export const apiRoutes = new Hono<AppEnv>()
   // A new page (the first, or another one): the editor works on it from now on.
+  // Agency staff can make it for an account they're staff for (forAccount): the account owns it, a client page.
   .post("/api/page", requireUser, async (c) => {
-    const { handle } = handleInputSchema.parse(await c.req.json());
-    const created = await svc.createPage(db(c), c.var.userId, handle);
+    const { handle, forAccount } = handleInputSchema.extend({ forAccount: z.string().max(64).optional() }).parse(await c.req.json());
+    const created = await svc.newPage(c.env, c.var.userId, handle, { forAccount });
     rememberPage(c, created.id);
     return c.json(created);
+  })
+  // All my pages: every page this person manages, with its numbers. Pages that require a passkey this session wasn't
+  // signed in with show none.
+  .get("/api/pages", requireUser, async (c) => {
+    const database = db(c);
+    const [links, passkeySession] = await Promise.all([staffAccountsOf(database, c.var.userId), isPasskeySession(database, c.var.sessionId)]);
+    const lockedPages = await passkeyPageIds(database, c.var.userId, links);
+    return c.json({ pages: await listMyPages(c.env, c.var.userId, async (id) => lockedPages.has(id) && !passkeySession, Date.now(), links) });
   })
   // People who manage several pages pick the one the editor works on.
   .post("/api/pages/active", requireUser, async (c) => {
@@ -584,11 +657,65 @@ export const apiRoutes = new Hono<AppEnv>()
     rememberPage(c, pageId);
     return c.json({ ok: true });
   })
+  // The account's own plan (Agency) and its staff, for Settings → Plan and Staff (services/accountPlan.ts, staff.ts).
+  .get("/api/account/plan", requireUser, async (c) => c.json(await accountPlan(c.env, c.var.userId)))
+  .post("/api/account/plan/checkout", requireUser, async (c) => {
+    const clients = (await clientPagesOf(db(c), c.var.userId)).length;
+    return c.json(await platformBilling(c.env).startAgencyCheckout({ userId: c.var.userId, origin: new URL(c.req.url).origin, clients }));
+  })
+  .post("/api/account/plan/portal", requireUser, async (c) => c.json(await platformBilling(c.env).openAgencyPortal({ userId: c.var.userId, origin: new URL(c.req.url).origin })))
+  .get("/api/account/staff", requireUser, async (c) => {
+    const [list, limit, staffFor] = await Promise.all([listStaff(db(c), c.var.userId), staffLimit(c.env, c.var.userId), staffAccountsOf(db(c), c.var.userId)]);
+    return c.json({ ...list, limit, staffFor });
+  })
+  .post("/api/account/staff", requireUser, async (c) => {
+    const { email } = staffInputSchema.parse(await c.req.json());
+    return c.json(await inviteStaff(c.env, c.var.userId, email, new URL(c.req.url).origin));
+  })
+  .delete("/api/account/staff/invites/:id", requireUser, async (c) => {
+    await revokeStaffInvite(db(c), c.var.userId, c.req.param("id"));
+    return c.json({ ok: true });
+  })
+  .delete("/api/account/staff/:userId", requireUser, async (c) => {
+    await removeStaff(db(c), c.var.userId, c.req.param("userId"));
+    return c.json({ ok: true });
+  })
+  .post("/api/account/staff/leave", requireUser, async (c) => {
+    const { accountId } = z.object({ accountId: z.string().min(1).max(64) }).parse(await c.req.json());
+    await leaveAgency(db(c), c.var.userId, accountId);
+    return c.json({ ok: true });
+  })
+  // API keys for the REST API (services/apiKeys.ts), in Settings → API keys: a person's own, whatever their role. Signed-in
+  // sessions only: a key can't make, list or revoke keys. `pages` is what a new key can reach, and which need a passkey.
+  .get("/api/account/keys", requireUser, async (c) => {
+    const [ready, keys, passkeySession, managed, locked] = await Promise.all([
+      apiKeysReady(db(c)),
+      listApiKeys(db(c), c.var.userId),
+      isPasskeySession(db(c), c.var.sessionId),
+      accessiblePages(db(c), c.var.userId),
+      passkeyPageIds(db(c), c.var.userId),
+    ]);
+    return c.json({
+      ready,
+      keys,
+      passkeySession,
+      pages: managed.map((p) => ({ id: p.pageId, handle: p.handle, name: p.displayName || p.handle, role: p.role, requiresPasskey: locked.has(p.pageId) })),
+    });
+  })
+  .post("/api/account/keys", requireUser, async (c) => c.json(await createApiKey(c.env, { userId: c.var.userId, sessionId: c.var.sessionId }, await c.req.json())))
+  .delete("/api/account/keys/:id", requireUser, async (c) => {
+    await revokeApiKey(db(c), c.var.userId, c.req.param("id"));
+    return c.json({ ok: true });
+  })
+  // Settings → Connected apps (services/connectedApps.ts): the OAuth apps this person let in, and Disconnect, which
+  // revokes the app's access and removes the webhooks it added for them.
+  .get("/api/account/apps", requireUser, async (c) => c.json({ apps: await listConnectedApps(c.env, c.var.userId), can: CONNECTED_APP_CAN }))
+  .delete("/api/account/apps/:clientId", requireUser, async (c) => c.json(await disconnectApp(c.env, c.var.userId, c.req.param("clientId"))))
   .get("/api/handle-available", requireUser, async (c) => c.json(await svc.isHandleAvailable(db(c), c.req.query("h") ?? "")))
   // Switches the editor needs before sign-in. The store stays hidden until STORE_ENABLED is "1".
   // Google shows only once its client id and secret are set; passkeys once migration 0010 has added their tables.
   // And the site itself: the host pages live on (as people type it), its help pages and contact address (null without),
-  // and its sentence for the sign-in screen (options.ts pitch).
+  // its sentence for the sign-in screen (options.ts pitch), and whether pages can have their own domains.
   .get("/api/config", async (c) =>
     c.json({
       storeEnabled: storeEnabled(c.env),
@@ -598,6 +725,7 @@ export const apiRoutes = new Hono<AppEnv>()
       help: c.var.site?.links?.help ?? null,
       contact: contactEmail(c.env),
       signInNote: c.var.site?.pitch?.signInNote ?? null,
+      customDomains: !!domainsConfig(c.env),
     }),
   )
   .route("/api/page", page)

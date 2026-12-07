@@ -24,6 +24,7 @@ import { type Db, newId } from "../db/client";
 import { pageMembers, pages, pageSecurity, passkeyChallenges, passkeySessions, passkeys, sessions } from "../db/schema";
 import { ServiceError } from "../errors";
 import { type AccessiblePage, accessiblePages, listPeople, type Role } from "../services/members";
+import { staffAccountsOf } from "../services/staff";
 import { missingTable, orEmpty } from "./crypto";
 
 const CHALLENGE_MS = 5 * 60_000;
@@ -95,6 +96,12 @@ export const PASSKEY_TOO_NEW = "For safety, a new passkey can turn this on after
 export const REMOVE_NEEDS_PASSKEY = "Removing a passkey needs a passkey sign-in first.";
 export const LAST_PASSKEY = "A page you manage requires passkeys, so this is the one you need. Add another passkey first, or turn off Require passkeys.";
 
+/**
+ * What an AI app, or an OAuth app on the REST API, is told on a page that requires passkeys when it was approved without
+ * one (or its passkey was removed since).
+ */
+export const MCP_PASSKEY_REQUIRED = "This page requires a passkey. Reconnect after signing in to stomp.to with a passkey.";
+
 /** True when "Require passkeys for everyone who manages this page" is on. No row, or no table yet, means off. */
 export async function pageRequiresPasskey(db: Db, pageId: string): Promise<boolean> {
   return orEmpty(async () => (await db.query.pageSecurity.findFirst({ columns: { requirePasskey: true }, where: eq(pageSecurity.pageId, pageId) }))?.requirePasskey === true, false);
@@ -105,13 +112,21 @@ export async function pageRequiresPasskey(db: Db, pageId: string): Promise<boole
  * first, so it can be read alongside accessiblePages. Like pageRequiresPasskey, a table that doesn't exist yet
  * reads as none: owned and shared pages are separate reads for that reason.
  */
-export async function passkeyPageIds(db: Db, userId: string): Promise<Set<string>> {
+export async function passkeyPageIds(db: Db, userId: string, links?: { accountId: string }[]): Promise<Set<string>> {
   const on = eq(pageSecurity.requirePasskey, true);
-  const [owned, shared] = await Promise.all([
-    orEmpty(() => db.select({ pageId: pageSecurity.pageId }).from(pageSecurity).innerJoin(pages, eq(pages.id, pageSecurity.pageId)).where(and(on, eq(pages.userId, userId))), []),
-    orEmpty(() => db.select({ pageId: pageSecurity.pageId }).from(pageSecurity).innerJoin(pageMembers, eq(pageMembers.pageId, pageSecurity.pageId)).where(and(on, eq(pageMembers.userId, userId))), []),
-  ]);
-  return new Set([...owned, ...shared].map((r) => r.pageId));
+  // Agency staff reach their accounts' pages too, and a page that requires passkeys requires one from them. `links`:
+  // the person's staff links, when the caller has already read them.
+  const people = [userId, ...(links ?? (await staffAccountsOf(db, userId))).map((a) => a.accountId)];
+  const out = new Set<string>();
+  for (let i = 0; i < people.length; i += 90) {
+    const ids = people.slice(i, i + 90);
+    const [owned, shared] = await Promise.all([
+      orEmpty(() => db.select({ pageId: pageSecurity.pageId }).from(pageSecurity).innerJoin(pages, eq(pages.id, pageSecurity.pageId)).where(and(on, inArray(pages.userId, ids))), []),
+      orEmpty(() => db.select({ pageId: pageSecurity.pageId }).from(pageSecurity).innerJoin(pageMembers, eq(pageMembers.pageId, pageSecurity.pageId)).where(and(on, inArray(pageMembers.userId, ids))), []),
+    ]);
+    for (const r of [...owned, ...shared]) out.add(r.pageId);
+  }
+  return out;
 }
 
 /** The pages this person manages that require passkeys. */

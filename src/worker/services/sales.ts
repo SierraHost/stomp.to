@@ -4,7 +4,7 @@
  * dispute's evidence to paste into Stripe. A sale is any order but a checkout still open or abandoned and a payment that
  * failed. Nothing here ever gives out an order's download secret (its token).
  */
-import { and, count, desc, eq, gt, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "../db/client";
 import { orders } from "../db/schema";
@@ -15,14 +15,14 @@ import { assertTextAllowed } from "./guard";
 import { sendMail } from "./mail";
 import { sellerName, sendDeliveryAgain, shippedMail } from "./orderMail";
 import { checkNoteLinks } from "./products";
+import { olderThan, pageOf, pageQuerySchema, parseCursor } from "./paging";
 import { CAPS, refundUsage, takeUsage } from "./usage";
+import { linkOrigin } from "../origin";
 
 export const TOTALS_DAYS = 30;
 
-export const listQuerySchema = z.object({
-  cursor: z.string().max(100).optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-});
+/** The sales list's paging (services/paging.ts). */
+export const listQuerySchema = pageQuerySchema;
 export const shippedInputSchema = z.object({ note: z.string().trim().max(200, "Keep the note to 200 characters.").optional() });
 
 /** An order as its seller sees it (never its token). */
@@ -80,14 +80,6 @@ export function saleView(o: OrderRow): SaleView {
   };
 }
 
-/** The cursor of the page after `o`: where it sits in the newest-first order. */
-const cursorOf = (o: Pick<OrderRow, "createdAt" | "id">) => `${o.createdAt}.${o.id}`;
-function parseCursor(cursor: string | undefined): { createdAt: number; id: string } | null {
-  const m = cursor ? /^(\d{1,15})\.([0-9A-Za-z]{1,40})$/.exec(cursor) : null;
-  if (cursor && !m) throw new ServiceError("invalid_input", "That page of orders doesn't exist.");
-  return m ? { createdAt: Number(m[1]), id: m[2]! } : null;
-}
-
 /** What was refunded of an order, in cents (kept in its snapshot). */
 const REFUNDED = sql`coalesce(json_extract(${orders.productJson}, '$.refundedCents'), 0)`;
 
@@ -100,13 +92,13 @@ type Totals = { days: number; count: number; grossCents: number; feeCents: numbe
  */
 export async function listSales(env: Env, pageId: string, q: z.infer<typeof listQuerySchema>, now = Date.now()): Promise<{ orders: SaleView[]; next: string | null; totals: Totals }> {
   const db = getDb(env.DB);
-  const after = parseCursor(q.cursor);
+  const after = parseCursor(q.cursor, "orders");
   const sales = and(eq(orders.pageId, pageId), notInArray(orders.status, ["open", "failed"]));
   const [rows, [sums]] = await Promise.all([
     db
       .select()
       .from(orders)
-      .where(and(sales, after ? or(lt(orders.createdAt, after.createdAt), and(eq(orders.createdAt, after.createdAt), lt(orders.id, after.id))) : undefined))
+      .where(and(sales, olderThan(orders.createdAt, orders.id, after)))
       .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(q.limit + 1),
     db
@@ -119,11 +111,11 @@ export async function listSales(env: Env, pageId: string, q: z.infer<typeof list
       .from(orders)
       .where(and(eq(orders.pageId, pageId), eq(orders.status, "paid"), gt(orders.createdAt, now - TOTALS_DAYS * 86_400_000))),
   ]);
-  const shown = rows.slice(0, q.limit);
+  const { data, next } = pageOf(rows, q.limit, saleView);
   const { count: n = 0, gross = 0, fee = 0 } = sums ?? {};
   return {
-    orders: shown.map(saleView),
-    next: rows.length > q.limit ? cursorOf(shown.at(-1)!) : null,
+    orders: data,
+    next,
     totals: { days: TOTALS_DAYS, count: n, grossCents: gross, feeCents: fee, netCents: gross - fee },
   };
 }
@@ -139,6 +131,8 @@ const EMAIL_DOWN = "The email didn't go. Try again in a minute.";
 
 /** Sends the buyer their delivery email again: paid orders only, 5 times an order a day. */
 export async function resendSale(env: Env, pageId: string, orderId: string, origin: string): Promise<{ sent: boolean; order: SaleView }> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const order = await saleOf(env, pageId, orderId);
   if (order.status !== "paid") throw new ServiceError("invalid_input", "Only paid orders can be sent again.");
   if (!order.buyerEmail) throw new ServiceError("invalid_input", "This order has no email address to send to.");
@@ -163,6 +157,8 @@ export async function resendSale(env: Env, pageId: string, orderId: string, orig
  * nothing changes and nobody's emailed. If the email can't go, the mark is taken back so the seller can try again.
  */
 export async function markShipped(env: Env, pageId: string, orderId: string, input: z.infer<typeof shippedInputSchema>, origin: string): Promise<{ order: SaleView; emailed: boolean }> {
+  // Links in its emails go to the site's own address, never to whatever host the request came to.
+  origin = linkOrigin(env, origin);
   const order = await saleOf(env, pageId, orderId);
   if (!isPhysical(snapshotOf(order))) throw new ServiceError("invalid_input", "Only physical products are shipped.");
   if (order.status !== "paid") throw new ServiceError("invalid_input", "Only paid orders can be marked shipped.");

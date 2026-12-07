@@ -55,6 +55,12 @@ describe("createPage", () => {
     expect(await ownedPageCount(db(), userId)).toBe(MAX_OWNED_PAGES);
     expect(await code(createPage(db(), userId, uniqueHandle()))).toBe("limit_reached");
   });
+
+  it("gives one account as many pages as it's told: PLAN_LIMITS' number, from the editor and AI apps", async () => {
+    const { userId } = await freshPage();
+    await createPage(db(), userId, uniqueHandle(), 2);
+    await expect(createPage(db(), userId, uniqueHandle(), 2)).rejects.toMatchObject({ code: "limit_reached", message: "An account can own up to 2 pages." });
+  });
 });
 
 describe("blocks", () => {

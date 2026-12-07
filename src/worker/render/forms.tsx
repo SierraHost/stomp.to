@@ -184,6 +184,33 @@ export function ConfirmActionPage({ origin, title, body, action, token, button }
   );
 }
 
+/** Fields the step page never carries on: the honeypot and a Turnstile token (each form gets its own). */
+const NOT_CARRIED = new Set(["website", "cf-turnstile-response"]);
+
+/**
+ * "One more step": a visitor form sent from a page's own domain, where Turnstile can't run, comes to the main host
+ * here. What they typed goes on in hidden fields, and one tap sends it again from this host, with the check.
+ */
+export function HumanStepPage({ origin, page, action, fields, button }: { origin: string; page: PageView; action: string; fields: Record<string, string>; button: string }) {
+  const name = page.displayName || page.handle;
+  return (
+    <SitePage origin={origin} path={action} title={`One more step | ${name}`} description="Tap the button to finish." noindex eyebrow={`@${page.handle}`} heading="One more step" lead="Tap the button to finish.">
+      <form method="post" action={action}>
+        {Object.entries(fields)
+          .filter(([k]) => !NOT_CARRIED.has(k))
+          .map(([k, v]) => (
+            <input type="hidden" name={k} value={v} />
+          ))}
+        <Honeypot />
+        <HumanCheck action={action.endsWith("/remind") ? "remind" : "subscribe"} />
+        <button class="btn" type="submit">
+          {button}
+        </button>
+      </form>
+    </SitePage>
+  );
+}
+
 export type SwapValues = { name?: string; email?: string; phone?: string; dial?: string; company?: string; note?: string };
 
 /** The phone row: a country code beside the number, on one line at every width. */

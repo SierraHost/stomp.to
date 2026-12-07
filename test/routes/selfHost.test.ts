@@ -33,11 +33,16 @@ describe("the template wrangler.jsonc", () => {
   it("names no stomp.to address, mailbox or id, and documents every setting a deployment fills in", () => {
     expect(template).not.toMatch(/@stomp\.to|"stomp\.to"|https:\/\/stomp\.to|media\.stomp\.to/);
     expect(template).toContain('"allowed_sender_addresses": ["hello@example.com", "login@example.com"]');
-    for (const name of ["SITE_URL", "ADMIN_EMAILS", "CONTACT_EMAIL", "EMAIL_FROM", "EMAIL_FROM_LOGIN", "TAX_WATCH_EMAIL", "MEDIA_URL", "STORE_ENABLED", "PLATFORM_FEE_PERCENT", "PRO_MONTHLY_USD"]) {
+    for (const name of ["SITE_URL", "ADMIN_EMAILS", "CONTACT_EMAIL", "EMAIL_FROM", "EMAIL_FROM_LOGIN", "TAX_WATCH_EMAIL", "MEDIA_URL", "STORE_ENABLED", "PLATFORM_FEE_PERCENT", "PRO_MONTHLY_USD", "PLAN_LIMITS", "STRIPE_AGENCY_PRICE_ID", "AGENCY_MONTHLY_USD", "AGENCY_INCLUDED_CLIENTS", "AGENCY_EXTRA_CLIENT_USD", "AGENCY_MAX_CLIENTS", "STRIPE_DOMAIN_PRICE_ID", "DOMAIN_YEARLY_USD", "CUSTOM_DOMAINS_ZONE_ID", "CUSTOM_DOMAINS_TARGET"]) {
       expect(TEMPLATE_VARS, name).toHaveProperty(name);
       expect(template, `${name} is explained in a comment`).toMatch(new RegExp(`//.*\\b${name}\\b`));
     }
     expect(TEMPLATE_VARS).toMatchObject({ SITE_URL: "", STORE_ENABLED: "0", PLATFORM_FEE_PERCENT: "0", PRO_MONTHLY_USD: "", MEDIA_URL: "" });
+    // Agency is off in the template: no price, no numbers.
+    expect(TEMPLATE_VARS).toMatchObject({ STRIPE_AGENCY_PRICE_ID: "", AGENCY_MONTHLY_USD: "", AGENCY_INCLUDED_CLIENTS: "", AGENCY_EXTRA_CLIENT_USD: "", AGENCY_MAX_CLIENTS: "" });
+    // Custom domains are off in the template, and their API token is a secret, never a var.
+    expect(TEMPLATE_VARS).toMatchObject({ CUSTOM_DOMAINS_ZONE_ID: "", CUSTOM_DOMAINS_TARGET: "", STRIPE_DOMAIN_PRICE_ID: "", DOMAIN_YEARLY_USD: "" });
+    expect(TEMPLATE_VARS).not.toHaveProperty("CUSTOM_DOMAINS_API_TOKEN");
   });
 });
 

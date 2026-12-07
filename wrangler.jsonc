@@ -58,6 +58,19 @@
   // PLATFORM_FEE_PERCENT: your fee on each sale, in percent of what the buyer pays for ("0" for none; decimals allowed).
   // PRO_MONTHLY_USD: Pro's monthly price in dollars, which takes the fee away for a page. Pro is offered only with a fee,
   //   this, and STRIPE_PRO_PRICE_ID (a matching monthly price) and STRIPE_PORTAL_CONFIGURATION_ID set. Leave it empty for no Pro.
+  // PLAN_LIMITS: how much each plan allows, as JSON, like {"pro":{"helpers":25,"contacts":100000}}, webhooks included
+  //   ("webhookEndpoints", "webhookDeliveriesPerDay"). Empty: the built-in limits, the same on free and Pro (README.md,
+  //   Configuration, lists them).
+  // STRIPE_AGENCY_PRICE_ID and the four AGENCY_ numbers sell Agency, a plan for one account and the client pages it runs:
+  //   AGENCY_MONTHLY_USD for up to AGENCY_INCLUDED_CLIENTS client pages, AGENCY_EXTRA_CLIENT_USD for each one after, up to
+  //   AGENCY_MAX_CLIENTS. The price id is a graduated monthly price that bills the same (README.md, Payments). Leave
+  //   them empty for no Agency.
+  // STRIPE_DOMAIN_PRICE_ID and DOMAIN_YEARLY_USD sell a domain plan: a yearly price that covers a custom domain on one
+  //   page that has neither Pro nor Agency (a matching yearly price, and STRIPE_PORTAL_CONFIGURATION_ID). Leave them
+  //   empty for none: then, unless you sell Pro or Agency, every page may have a custom domain.
+  // CUSTOM_DOMAINS_ZONE_ID and CUSTOM_DOMAINS_TARGET turn on custom domains (README.md, Custom domains), with SITE_URL and
+  //   the secret CUSTOM_DOMAINS_API_TOKEN: the zone with Cloudflare for SaaS on, and its fallback origin
+  //   ("domains.example.com"; "*.domains.example.com" must reach the zone too). Leave them empty for no custom domains.
   // TURNSTILE_SITE_KEY and GOOGLE_CLIENT_ID turn on Turnstile and "Continue with Google" once their secrets are set too.
   // MAILING_ADDRESS: your postal address, printed at the foot of the getting-started emails, which send only while it's set.
   "vars": {
@@ -70,15 +83,28 @@
     "MEDIA_URL": "",
     "STORE_ENABLED": "0",
     "PLATFORM_FEE_PERCENT": "0",
-    "PRO_MONTHLY_USD": ""
+    "PRO_MONTHLY_USD": "",
+    "PLAN_LIMITS": "",
+    "STRIPE_AGENCY_PRICE_ID": "",
+    "AGENCY_MONTHLY_USD": "",
+    "AGENCY_INCLUDED_CLIENTS": "",
+    "AGENCY_EXTRA_CLIENT_USD": "",
+    "AGENCY_MAX_CLIENTS": "",
+    "STRIPE_DOMAIN_PRICE_ID": "",
+    "DOMAIN_YEARLY_USD": "",
+    "CUSTOM_DOMAINS_ZONE_ID": "",
+    "CUSTOM_DOMAINS_TARGET": ""
   },
   // Cloudflare Email Sending: the addresses the Worker may send from (EMAIL_FROM and EMAIL_FROM_LOGIN above; see
   // src/worker/services/mail.ts). Replace these with addresses on your own domain, onboarded to Email Sending.
   "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hello@example.com", "login@example.com"] }],
   // Until you add your domain the Worker answers on workers.dev. Once the domain is on Cloudflare:
   // "routes": [{ "pattern": "example.com", "custom_domain": true }],
-  // Daily: expired sessions and sign-in tokens, the store's sweep, purchase codes. Monday 15:00 UTC: stats summaries
+  // Daily at 04:17 UTC: expired sessions and sign-in tokens, the store's sweep, purchase codes, old webhook deliveries,
+  // and custom domains' checks, grace and emails.
+  // Daily at 04:37 UTC, alone: Agency bills' client counts (only if you sell Agency). Monday 15:00 UTC: stats summaries
   // and the sales-tax watch. Hourly: feeds, shops, release reminders, retries, and delivery emails that never went.
-  "triggers": { "crons": ["17 4 * * *", "0 15 * * MON", "7 * * * *"] },
+  // Every minute: webhooks and their retries (without it, the hourly trigger sends up to 100, late).
+  "triggers": { "crons": ["17 4 * * *", "37 4 * * *", "0 15 * * MON", "7 * * * *", "* * * * *"] },
   "observability": { "enabled": true }
 }

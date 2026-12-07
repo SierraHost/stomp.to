@@ -1,10 +1,12 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { getDb } from "../../src/worker/db/client";
 import { buildOwnerMcpServer } from "../../src/worker/mcp/owner";
+import { addConnection, setConnectionFetcher } from "../../src/worker/services/connections";
 import { listContacts } from "../../src/worker/services/contacts";
+import { fakeMailchimp } from "../fixtures/mailchimp";
 import * as svc from "../../src/worker/services/pages";
 import { makeUser, ORIGIN, uniqueHandle } from "../helpers";
 import { text } from "./helpers";
@@ -43,5 +45,20 @@ describe("contacts from AI", () => {
 
     expect((await client.callTool({ name: "remove_contact", arguments: { id: row!.id } })).isError).toBeFalsy();
     expect(await listContacts(getDb(env.DB), page.id)).toEqual([]);
+  });
+});
+
+describe("contacts from AI, sent to Mailchimp", () => {
+  afterEach(() => setConnectionFetcher(async () => new Response("no network in tests", { status: 503 })));
+
+  it("sends a contact add_contact makes once, as a contact who doesn't get the newsletter", async () => {
+    const fake = fakeMailchimp();
+    const userId = await makeUser();
+    const page = await svc.createPage(getDb(env.DB), userId, uniqueHandle("mcpm"));
+    await addConnection(env, page.id, { kind: "mailchimp", values: { apiKey: "abc123-us21", listId: "list1" }, sends: ["contacts"] }, { userId, passkey: false });
+    const client = await ownerClient(userId);
+    expect((await client.callTool({ name: "add_contact", arguments: { name: "Jordan Lee", email: "jordan@acme.example" } })).isError).toBeFalsy();
+    expect(fake.calls.filter((c) => c.method === "POST" && c.url.includes("/members")).length).toBe(1);
+    expect(fake.members.get("jordan@acme.example")).toEqual({ status: "transactional", tags: ["stomp.to contact"], merge: { FNAME: "Jordan", LNAME: "Lee" } });
   });
 });

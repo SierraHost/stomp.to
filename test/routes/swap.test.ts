@@ -176,7 +176,7 @@ describe("swap contacts: the visitor's form", () => {
 
   it("never changes a contact the owner scanned or added: a swap with the same email is a new contact", async () => {
     const { page } = await cardPage();
-    const scanned = await addContact(db(), page.id, { name: "Priya Shah", email: "priya@northwind.example", company: "Northwind", note: "Met at the expo" }, "scan");
+    const scanned = await addContact(env, page.id, { name: "Priya Shah", email: "priya@northwind.example", company: "Northwind", note: "Met at the expo" }, "scan");
     const e = liveEnv(fakeMailer().mailer);
     await receiveSwap(e, page, { name: "Not Priya", email: "PRIYA@northwind.example", note: "Overwritten?" }, ORIGIN);
     const list = await listContacts(db(), page.id);

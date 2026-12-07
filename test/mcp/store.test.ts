@@ -18,7 +18,7 @@ import { text } from "./helpers";
 const TODAY = [
   "add_app", "add_book", "add_contact", "add_contact_card", "add_embed", "add_faq", "add_feed", "add_gallery", "add_header", "add_link", "add_music", "add_posts", "add_shop",
   "add_social", "choose_page", "claim_handle", "get_media_kit", "get_my_page", "get_stats", "import_from_linktree", "list_connections", "list_contacts", "list_messages",
-  "list_subscribers", "remove_block", "remove_contact", "remove_social", "reorder_blocks", "set_theme", "start_business_card", "start_church_page", "update_block", "update_contact", "update_media_kit", "update_profile",
+  "list_pages", "list_subscribers", "remove_block", "remove_contact", "remove_social", "reorder_blocks", "set_theme", "start_business_card", "start_church_page", "update_block", "update_contact", "update_media_kit", "update_profile",
 ];
 const STORE_TOOLS = ["add_product", "export_dispute_evidence", "list_sales", "resend_purchase"];
 
@@ -60,7 +60,7 @@ describe("the owner's AI tools while the store is off", () => {
   beforeEach(() => setStoreEnabledForTests(false));
   afterEach(() => setStoreEnabledForTests(null));
 
-  it("are the 35 tools without the store, and none of them mentions selling", async () => {
+  it("are the 36 tools without the store, and none of them mentions selling", async () => {
     const s = await shop();
     const { tools } = await (await ownerOf(s)).listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(TODAY);

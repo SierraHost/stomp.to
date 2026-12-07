@@ -10,7 +10,8 @@
  * subscription and its first paid invoice; startSubscription leaves that first payment pending or settling, for
  * payLatestInvoice or expireSubscription later), subscriptions (read, updated as the Customer Portal does, cancelled),
  * renewals that pay or fail (renewSubscription), invoices and their payments, refunds of those payments, and Customer
- * Portal sessions.
+ * Portal sessions. It sells Agency the same way: a graduated price (AGENCY_PRICE) whose quantity, the account's client
+ * pages, comes from the checkout and changes with POST /v1/subscription_items/:id.
  *
  * Stripe Tax's settings (GET /v1/tax/settings) answer per account: "pending" (no head office address yet, as a new
  * account starts) until setTaxStatus makes them "active".
@@ -104,7 +105,23 @@ export type FakeStripe = {
 
 /** What Pro costs in the fake: the test price (STRIPE_PRO_PRICE_ID in vitest.config.ts), $15 a month. */
 export const PRO_PRICE = { id: "price_test_pro", unit_amount: 1500 };
+
+/**
+ * Agency's test price (STRIPE_AGENCY_PRICE_ID in vitest.config.ts): graduated, the first 10 units for a flat $20, then
+ * $2 a unit, as the README tells a deployment to make it. Its quantity is the account's client pages.
+ */
+export const AGENCY_PRICE = { id: "price_test_agency", flat: 2000, included: 10, unit_amount: 200 };
+/** The domain plan's test price (STRIPE_DOMAIN_PRICE_ID in vitest.config.ts): $15 a year. */
+export const DOMAIN_PRICE = { id: "price_test_domain", unit_amount: 1500 };
+/** What a subscription item costs a period in the fake, in cents. */
+const itemAmount = (price: string, quantity: number) =>
+  price === AGENCY_PRICE.id
+    ? AGENCY_PRICE.flat + Math.max(0, quantity - AGENCY_PRICE.included) * AGENCY_PRICE.unit_amount
+    : (price === DOMAIN_PRICE.id ? DOMAIN_PRICE.unit_amount : PRO_PRICE.unit_amount) * quantity;
 const MONTH_S = 30 * 86_400;
+const YEAR_S = 365 * 86_400;
+/** How long one period of a price lasts in the fake: a year for the domain plan, a month for the rest. */
+const periodOf = (price: string) => (price === DOMAIN_PRICE.id ? YEAR_S : MONTH_S);
 
 export type Address = { name?: string; line1?: string; city?: string; state?: string; postal_code?: string; country?: string };
 export type Buyer = { email?: string; country?: string; state?: string; shipping?: Address };
@@ -175,8 +192,11 @@ export function fakeStripe(): FakeStripe {
   function sessionTotal(body: Record<string, any>): number {
     const items: any[] = body.line_items ?? [];
     const shipping = Number(body.shipping_options?.[0]?.shipping_rate_data?.fixed_amount?.amount ?? 0);
-    const unit = (item: any) => (item.price === PRO_PRICE.id ? PRO_PRICE.unit_amount : Number(item.price_data?.unit_amount ?? 0));
-    return items.reduce((sum, item) => sum + unit(item) * Number(item.quantity ?? 1), 0) + shipping;
+    const cost = (item: any) =>
+      item.price === PRO_PRICE.id || item.price === AGENCY_PRICE.id || item.price === DOMAIN_PRICE.id
+        ? itemAmount(item.price, Number(item.quantity ?? 1))
+        : Number(item.price_data?.unit_amount ?? 0) * Number(item.quantity ?? 1);
+    return items.reduce((sum, item) => sum + cost(item), 0) + shipping;
   }
 
   /** A subscription's first item: where its period lives in this API version. */
@@ -184,7 +204,7 @@ export function fakeStripe(): FakeStripe {
 
   /** An invoice for a subscription's current period; paid, it gets an invoice payment and a charge on stomp.to's account. */
   function billPeriod(sub: Obj, paid: boolean): { invoice: Obj; charge: Obj | null } {
-    const amount = PRO_PRICE.unit_amount;
+    const amount = itemAmount(itemOf(sub).price.id, Number(itemOf(sub).quantity ?? 1));
     const invoiceId = id("in");
     const paymentIntent = id("pi");
     const charge = paid
@@ -355,6 +375,17 @@ export function fakeStripe(): FakeStripe {
         Object.assign(sub, { status: "canceled", canceled_at: now(), ended_at: now() });
       }
       return Response.json(sub);
+    }
+    // A subscription item's quantity (Agency's client count), set as the daily job does; Stripe prorates.
+    if (seg[1] === "subscription_items" && seg[2] && seg.length === 3) {
+      const sub = [...subscriptions.values()].find((x) => owners.get(x.id) === account && x.items.data.some((i: Obj) => i.id === seg[2]));
+      const item = sub?.items.data.find((i: Obj) => i.id === seg[2]);
+      if (!sub || !item) return stripeError(404, `No such subscription item: '${seg[2]}'`, "resource_missing");
+      if (method === "POST") {
+        if (sub.status === "canceled") return stripeError(400, "A canceled subscription can't be updated.");
+        if (body.quantity !== undefined) item.quantity = Number(body.quantity);
+      }
+      return Response.json(item);
     }
     if (seg[1] === "invoices" && seg[2] && method === "GET") {
       const invoice = read(invoices, seg[2], account);
@@ -586,6 +617,14 @@ export function fakeStripe(): FakeStripe {
     const start = now();
     const subId = id("sub");
     const price = session.line_items?.[0]?.price ?? PRO_PRICE.id;
+    // The session's quantity goes on the item (Agency's: its client pages).
+    const quantity = Number(session.line_items?.[0]?.quantity ?? 1);
+    const priceObj =
+      price === AGENCY_PRICE.id
+        ? { id: price, unit_amount: null, billing_scheme: "tiered", tiers_mode: "graduated", recurring: { interval: "month", usage_type: "licensed" } }
+        : price === DOMAIN_PRICE.id
+          ? { id: price, unit_amount: DOMAIN_PRICE.unit_amount, recurring: { interval: "year" } }
+          : { id: price, unit_amount: PRO_PRICE.unit_amount, recurring: { interval: "month" } };
     const sub = put(subscriptions, null, {
       id: subId,
       object: "subscription",
@@ -601,7 +640,7 @@ export function fakeStripe(): FakeStripe {
         object: "list",
         has_more: false,
         url: `/v1/subscription_items?subscription=${subId}`,
-        data: [{ id: id("si"), object: "subscription_item", subscription: subId, quantity: 1, price: { id: price, unit_amount: PRO_PRICE.unit_amount, recurring: { interval: "month" } }, current_period_start: start, current_period_end: start + MONTH_S }],
+        data: [{ id: id("si"), object: "subscription_item", subscription: subId, quantity, price: priceObj, current_period_start: start, current_period_end: start + periodOf(price) }],
       },
       created: start,
       livemode: false,
@@ -657,7 +696,7 @@ export function fakeStripe(): FakeStripe {
     if (!sub) throw new Error(`No subscription ${subscriptionId} in the fake`);
     const item = itemOf(sub);
     item.current_period_start = item.current_period_end;
-    item.current_period_end += MONTH_S;
+    item.current_period_end += periodOf(item.price.id);
     sub.status = outcome === "paid" ? "active" : outcome === "failed" ? "past_due" : "unpaid";
     return { subscription: sub, ...billPeriod(sub, outcome === "paid") };
   }

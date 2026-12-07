@@ -232,8 +232,8 @@ export function Confirm({
   return createPortal(
     <Drawer label={title} open={open} onClose={() => setOpen(false)} desktop="modal">
       <div data-confirm={name}>
-        <h2 className="text-lg font-bold tracking-tight">{title}</h2>
-        {children && <div className="mt-1.5 text-[15px] leading-relaxed text-neutral-600">{children}</div>}
+        <h2 className="break-words text-lg font-bold tracking-tight">{title}</h2>
+        {children && <div className="mt-1.5 break-words text-[15px] leading-relaxed text-neutral-600">{children}</div>}
         <div className="mt-6 grid gap-2 sm:flex sm:justify-end">
           <Button size="lg" className={cx("sm:order-2", danger && "bg-red-600 hover:bg-red-700")} onClick={confirm}>
             {action}

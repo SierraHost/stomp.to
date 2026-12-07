@@ -181,7 +181,7 @@ type Target = { target?: string; rel?: string };
  * A song or album with its cover. One streaming link: a plain button. Several: tapping opens the
  * list of services (a native <details>, no script), so each fan picks the app they use.
  */
-function MusicButton({ block: b, target, reach }: { block: MusicBlock; target: Target; reach: { handle: string; name: string; subscribe: boolean } }) {
+function MusicButton({ block: b, target, reach }: { block: MusicBlock; target: Target; reach: { handle: string; name: string; subscribe: boolean; origin: string } }) {
   const upcoming = isUpcoming(b);
   const cls = ["music", upcoming && "upcoming", b.spotlight && "spotlight", b.animation && `anim-${b.animation}`].filter(Boolean).join(" ");
   const head = (
@@ -220,7 +220,7 @@ function MusicButton({ block: b, target, reach }: { block: MusicBlock; target: T
             <span class="listen">Remind me</span>
           </summary>
           <div class="services">
-            <form class="remind" method="post" action={`/${reach.handle}/remind`}>
+            <form class="remind" method="post" action={`${reach.origin}/${reach.handle}/remind`}>
               <input type="hidden" name="block" value={b.id} />
               <div class="sub">
                 <input type="email" name="email" placeholder="Your email" aria-label={`Your email, for one reminder when ${b.title} is out`} autocomplete="email" required maxlength={254} />
@@ -1038,6 +1038,7 @@ export function ProfilePage({ page, origin, preview, unlock, visitorCountry, vis
           noindex={preview || !isIndexable(page) || page.settings.private}
           themeColor={page.theme.bg.colors[0]}
           graph={profileGraph(page, origin)}
+          canonical={page.domain ? `${url}/` : undefined}
         />
         <meta property="profile:username" content={page.handle} />
         <link rel="alternate" type="application/json" href={`${url}/profile.json`} title="Profile JSON" />
@@ -1135,7 +1136,7 @@ export function ProfilePage({ page, origin, preview, unlock, visitorCountry, vis
                     </li>
                   );
                 }
-                if (b.type === "music") return <MusicButton block={b} target={target} reach={{ handle: page.handle, name, subscribe: page.allowSubscribe }} />;
+                if (b.type === "music") return <MusicButton block={b} target={target} reach={{ handle: page.handle, name, subscribe: page.allowSubscribe, origin }} />;
                 if (b.type === "app") return <AppButton block={b} target={target} />;
                 if (b.type === "posts") return <PostsRow block={b} target={target} />;
                 if (b.type === "feed") return <FeedBlock block={b} target={target} />;
@@ -1219,7 +1220,7 @@ export function ProfilePage({ page, origin, preview, unlock, visitorCountry, vis
             <section class="reach" aria-label={`Stay in touch with ${name}`}>
               {page.allowSubscribe && (
                 page.settings.askPhone ? (
-                  <form class="sub sub-phone" method="post" action={`/${page.handle}/subscribe`}>
+                  <form class="sub sub-phone" method="post" action={`${origin}/${page.handle}/subscribe`}>
                     <input type="email" name="email" placeholder="Your email" aria-label="Your email" autocomplete="email" required maxlength={254} />
                     <div class="tel">
                       <select name="dial" aria-label="Country code">
@@ -1240,7 +1241,7 @@ export function ProfilePage({ page, origin, preview, unlock, visitorCountry, vis
                     <button type="submit">Get updates</button>
                   </form>
                 ) : (
-                  <form class="sub" method="post" action={`/${page.handle}/subscribe`}>
+                  <form class="sub" method="post" action={`${origin}/${page.handle}/subscribe`}>
                     <input type="email" name="email" placeholder="Your email" aria-label="Your email" autocomplete="email" required maxlength={254} />
                     <input class="hp" type="text" name="website" tabindex={-1} autocomplete="off" aria-hidden="true" />
                     <HumanCheck action="subscribe" />

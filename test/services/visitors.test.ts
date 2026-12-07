@@ -41,7 +41,7 @@ describe("subscribe (double opt-in)", () => {
     await subscribe(liveEnv(mailer), p, "fan@example.com", "mcp", ORIGIN);
     expect(sent).toHaveLength(1);
 
-    await removeSubscription(db(), token);
+    await removeSubscription(env, token);
     expect(await listSubscribers(db(), p.id)).toEqual([]);
     await expect(confirmSubscription(db(), token)).rejects.toMatchObject({ code: "invalid_token" });
   });
@@ -149,7 +149,7 @@ describe("phone numbers on the sign-up box", () => {
     expect(fan).toMatchObject({ phone: "+15035550123", status: "confirmed" });
     const [stored] = await db().select().from(subscriberPhones).where(eq(subscriberPhones.pageId, p.id));
     expect(stored!.consentText).toBe("I agree to get text messages from Maya at this number. Consent isn't a condition of any purchase. Message and data rates may apply. Reply STOP to stop.");
-    await removeSubscription(db(), token);
+    await removeSubscription(env, token);
     expect(await db().select().from(subscriberPhones).where(eq(subscriberPhones.pageId, p.id))).toHaveLength(0);
   });
 });
