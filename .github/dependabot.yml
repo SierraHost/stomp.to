@@ -8,6 +8,10 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    # Vitest 5 waits until @cloudflare/vitest-pool-workers supports it (0.23.0 needs Vitest 4).
+    ignore:
+      - dependency-name: vitest
+        update-types: ["version-update:semver-major"]
   # The actions the workflows use.
   - package-ecosystem: github-actions
     directory: /
