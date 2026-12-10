@@ -81,7 +81,8 @@ describe("the email log", () => {
     expect(after).toMatchObject({ clicks: 1 });
     // A click is also an open, for mail apps that block the pixel.
     expect(after!.openedAt).toBeGreaterThan(0);
-    for (const bad of ["//evil.example/x", "https://evil.example/x", "/\\evil.example", "javascript:alert(1)"]) {
+    // A tab or newline after the first slash: the URL parser drops it and would read "//evil.example".
+    for (const bad of ["//evil.example/x", "https://evil.example/x", "/\\evil.example", "javascript:alert(1)", "/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example/x"]) {
       const r = await call(`/mail/c/${row.id}?u=${encodeURIComponent(bad)}`);
       expect(r.headers.get("location")).toBe(`${ORIGIN}/`);
     }
