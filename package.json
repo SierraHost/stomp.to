@@ -111,6 +111,10 @@
     "onlyBuiltDependencies": [
       "esbuild",
       "workerd"
-    ]
+    ],
+    "overrides": {
+      "cross-spawn@<7.1.1": "^7.1.1",
+      "@esbuild-kit/core-utils>esbuild": "^0.25.12"
+    }
   }
 }

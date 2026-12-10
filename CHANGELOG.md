@@ -11,6 +11,13 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
 
 ## [Unreleased]
 
+### Security
+
+- `cross-spawn` (pulled in by `@modelcontextprotocol/sdk`) is now 7.1.2 or later, and `drizzle-kit`'s esbuild is now
+  0.25, through `pnpm.overrides` in package.json. This clears GitHub's alerts for cross-spawn below 7.1.1 and esbuild
+  0.24.2 and below. Neither runs in the Worker: cross-spawn starts local MCP servers on a computer, and that esbuild
+  only loads `drizzle.config.ts` for `pnpm db:generate`.
+
 ## [1.1.0] - 2026-12-07
 
 Plans and limits, webhooks, a REST API with API keys, Agency accounts, more Mailchimp choices and custom domains. To
