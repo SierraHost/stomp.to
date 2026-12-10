@@ -21,6 +21,10 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
 
 ### Security
 
+- The click links in tracked emails (`/mail/c/<id>?u=…`) could send people to another site. The check let a path like
+  `/%09/evil.example` through as a path on the site; the Worker's own URL parsing then dropped the tab, read
+  `//evil.example` and redirected there. The address is now checked again after parsing, and anything that isn't on the
+  site goes to the home page.
 - `cross-spawn` (pulled in by `@modelcontextprotocol/sdk`) is now 7.1.2 or later, and `drizzle-kit`'s esbuild is now
   0.25, through `pnpm.overrides` in package.json. This clears GitHub's alerts for cross-spawn below 7.1.1 and esbuild
   0.24.2 and below. Neither runs in the Worker: cross-spawn starts local MCP servers on a computer, and that esbuild

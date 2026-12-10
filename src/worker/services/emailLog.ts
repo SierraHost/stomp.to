@@ -52,10 +52,17 @@ export async function recordClick(db: Db, id: string, now = Date.now()): Promise
     .where(and(eq(emailLog.id, id), eq(emailLog.tracked, true)));
 }
 
-/** Where a click link may send someone: a path on stomp.to, or the home page. */
+/**
+ * Where a click link may send someone: a path on stomp.to, or the home page. The address is checked after parsing too,
+ * since the parser drops tabs and newlines ("/\t/evil.example" reads as "//evil.example").
+ */
 export function clickTarget(origin: string, u: string | undefined): string {
   const path = u ?? "";
-  return path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\") ? new URL(path, origin).toString() : `${origin}/`;
+  if (path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\")) {
+    const url = new URL(path, origin);
+    if (url.origin === new URL(origin).origin) return url.toString();
+  }
+  return `${origin}/`;
 }
 
 /** Someone started their page: their latest getting-started email gets the credit. */
