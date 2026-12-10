@@ -11,6 +11,14 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
 
 ## [Unreleased]
 
+### Fixed
+
+- A plain `http://` address (an old link, or someone typing the site's name) no longer fails with Cloudflare error
+  1101. It redirects to `https://`: 301 for GET and HEAD, 308 for other methods so a POST stays a POST. `http://www.`
+  goes to `https://` without `www.` in one step. localhost, `127.0.0.0/8` and `::1` keep plain http for local
+  development. `@cloudflare/workers-oauth-provider` 1.4.0 refuses an http address anywhere but localhost, so since
+  that update every plain-http request the Worker handled threw.
+
 ### Security
 
 - `cross-spawn` (pulled in by `@modelcontextprotocol/sdk`) is now 7.1.2 or later, and `drizzle-kit`'s esbuild is now

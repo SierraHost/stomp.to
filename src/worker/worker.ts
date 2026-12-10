@@ -80,6 +80,12 @@ async function disconnectedGrantAtTokenEndpoint(request: Request, env: Env): Pro
 /** Older MCP clients only try the root metadata URL; answer it with the /mcp resource's metadata. */
 const ROOT_RESOURCE_METADATA = "/.well-known/oauth-protected-resource";
 
+/** localhost, 127.0.0.0/8 and ::1: the hosts where the OAuth provider accepts plain http, for local development. */
+function isLoopback(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "localhost" || host === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
 /** JSON-RPC methods anyone may send to /mcp without a token (plus notifications, which get no reply). */
 const PUBLIC_MCP_METHODS = new Set(["initialize", "ping", "tools/list"]);
 const MAX_PUBLIC_MCP_BODY = 100_000;
@@ -181,18 +187,22 @@ export function createWorker(site: SiteOptions = {}) {
         // host's origin.
         return unknownHost(domains.site);
       }
-      // One canonical host keeps sessions, OAuth and page links in one place: the site's own www. goes to it (any www.
-      // host without SITE_URL). A page's own www. domain never gets here, so it isn't sent away.
-      if (url.hostname.startsWith("www.") && (!mainHost || host === `www.${mainHost}`)) {
-        url.hostname = url.hostname.slice(4);
-        return Response.redirect(url.href, 301);
-      }
-      if (url.pathname === ROOT_RESOURCE_METADATA) url.pathname = `${ROOT_RESOURCE_METADATA}/mcp`;
       // Local dev behind an HTTPS tunnel (e.g. testing from a phone) arrives as http://; trust the
       // tunnel's X-Forwarded-Proto so links, cookies and OAuth metadata use https. Never in production.
       if (env.DEV_MODE === "1" && url.protocol === "http:" && request.headers.get("x-forwarded-proto") === "https") {
         url.protocol = "https:";
       }
+      // One canonical address keeps sessions, OAuth and page links in one place: the site's own www. goes to it (any
+      // www. host without SITE_URL), and plain http goes to https (old links, a typed address), since the OAuth
+      // provider refuses http anywhere but localhost. A page's own www. domain never gets here, so it isn't sent away.
+      const canonical = new URL(url);
+      if (canonical.hostname.startsWith("www.") && (!mainHost || host === `www.${mainHost}`)) canonical.hostname = canonical.hostname.slice(4);
+      if (canonical.protocol === "http:" && !isLoopback(canonical.hostname)) canonical.protocol = "https:";
+      if (canonical.href !== url.href) {
+        // 308 keeps the method and body, so an AI app's POST isn't turned into a GET.
+        return Response.redirect(canonical.href, request.method === "GET" || request.method === "HEAD" ? 301 : 308);
+      }
+      if (url.pathname === ROOT_RESOURCE_METADATA) url.pathname = `${ROOT_RESOURCE_METADATA}/mcp`;
       if (url.href !== request.url) request = new Request(url, request) as typeof request;
       setPublicOrigin(env, url.origin);
       // Any AI app may register itself without signing in (MCP dynamic client registration, how Claude and

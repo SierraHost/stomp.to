@@ -28,3 +28,33 @@ describe("www host", () => {
     expect(res.headers.get("location")).toBe("https://example.org/maya");
   });
 });
+
+const send = (url: string, init: RequestInit = {}) =>
+  worker.fetch(new Request(url, { redirect: "manual", ...init }) as Request<unknown, IncomingRequestCfProperties>, env as Env, createExecutionContext());
+
+describe("plain http", () => {
+  it("permanently redirects http to https, keeping path and query", async () => {
+    const res = await send("http://stomp.test/alice?ref=bio");
+    expect(res.status).toBe(301);
+    expect(res.headers.get("location")).toBe("https://stomp.test/alice?ref=bio");
+  });
+
+  it("sends http://www. to https without www. in one step", async () => {
+    const res = await send("http://www.stomp.test/");
+    expect(res.status).toBe(301);
+    expect(res.headers.get("location")).toBe("https://stomp.test/");
+  });
+
+  it("keeps the method for anything but GET and HEAD, so an AI app's POST isn't turned into a GET", async () => {
+    const res = await send("http://stomp.test/mcp", { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+    expect(res.status).toBe(308);
+    expect(res.headers.get("location")).toBe("https://stomp.test/mcp");
+  });
+
+  it("leaves http on localhost alone, for local development", async () => {
+    for (const url of ["http://localhost/robots.txt", "http://127.0.0.1/robots.txt", "http://[::1]/robots.txt"]) {
+      const res = await send(url);
+      expect(res.status, url).toBe(200);
+    }
+  });
+});
