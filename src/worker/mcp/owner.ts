@@ -6,7 +6,7 @@ import { verifiedLabel } from "../../shared/verify";
 import { platformById } from "../../shared/platforms";
 import { churchLink, type Giving, givingOptions, MAX_GIFT, readGiving, withGiving } from "../../shared/church";
 import { APP_SOURCES } from "../../shared/apps";
-import { phoneLabel } from "../../shared/contact";
+import { phoneLabel, savedPhotoUrl } from "../../shared/contact";
 import { TIMES_LIMITS, timesSummary } from "../../shared/times";
 import { blockInputSchema, blockPatchSchema, CONTACT_LAYOUTS, type ContactLayout, LIMITS, SEO_LIMITS, settingsPatchSchema, LINK_ANIMATIONS, LINK_LAYOUTS, type LinkAnimation, type LinkLayout, POST_LAYOUTS, urlSchema } from "../../shared/schema";
 import { buildFeed } from "../services/feeds";
@@ -142,7 +142,7 @@ export function pageSummary(page: svc.PageView, origin: string): string {
             const reach = [c.phone && phoneLabel(c.phone), c.email, c.website, c.address].filter(Boolean).join(" · ");
             const times = c.times ? ` · ${c.times.title}: ${timesSummary(c.times)} (${c.times.timeZone})` : "";
             const look = [b.layout === "card" && "Full card on the page", b.swap && "swap contacts on"].filter(Boolean).join(", ");
-            return `  ${i + 1}. [${b.id}] contact card "${c.name}": ${reach}${c.jobTitle || c.company ? ` (${[c.jobTitle, c.company].filter(Boolean).join(", ")})` : ""}${b.photoUrl ? " (with photo)" : ""}${b.logoUrl ? " (with logo)" : ""}${times}${look ? ` · ${look}` : ""}${tail}`;
+            return `  ${i + 1}. [${b.id}] contact card "${c.name}": ${reach}${c.jobTitle || c.company ? ` (${[c.jobTitle, c.company].filter(Boolean).join(", ")})` : ""}${savedPhotoUrl(b, page.avatarUrl) ? " (with photo)" : ""}${b.logoUrl ? " (with logo)" : ""}${times}${look ? ` · ${look}` : ""}${tail}`;
           }
           // Listed only while the store is on; no sales here, since editors use these tools too ("sold out" they see in the
           // editor too). Its page answers only once it's ready to sell.

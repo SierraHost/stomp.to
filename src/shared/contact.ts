@@ -55,6 +55,16 @@ function fold(line: string): string {
   return parts.join("\r\n ");
 }
 
+/**
+ * The photo saved with the contact: the card's own JPEG, else the profile photo, unless the owner took the photo off.
+ * A profile photo that isn't a JPEG is left out (contact apps don't all read WebP or PNG); the editor's Include my
+ * photo makes the card a JPEG copy of it instead.
+ */
+export function savedPhotoUrl(card: { photoUrl: string | null; photoOff: boolean }, avatarUrl: string | null): string | null {
+  if (card.photoUrl) return card.photoUrl;
+  return !card.photoOff && avatarUrl && /\.jpe?g$/i.test(avatarUrl) ? avatarUrl : null;
+}
+
 /** "Maya Lin" → family "Lin", given "Maya"; one word is a given name. */
 function nameParts(name: string): { family: string; given: string } {
   const trimmed = name.trim();
