@@ -5,7 +5,7 @@ import { EMBED_NAMES, isSocialPost, MAX_POSTS, POST_SOURCES, toEmbed } from "../
 import { detectMusicService, isUpcoming } from "../../shared/music";
 import { detectPlatform } from "../../shared/platforms";
 import { GALLERY_PHOTOS_PER_UPLOAD, LIMITS } from "../../shared/schema";
-import { phoneLabel } from "../../shared/contact";
+import { phoneLabel, savedPhotoUrl } from "../../shared/contact";
 import { DAY_NAMES, type Day, TIMES_LIMITS, timesSummary } from "../../shared/times";
 import { DEVICE_NAMES, DEVICES, type Device, type LinkRule, MAX_RULES, type RuleKind } from "../../shared/personalize";
 import { api, type Mutate, type PageView } from "../api";
@@ -182,11 +182,13 @@ export function blockDetail(block: Block): string {
 }
 
 /**
- * A contact card's photo: a small JPEG copy of the profile photo, because contact apps don't reliably read
- * WebP. Turning it on draws the profile photo into a 256-pixel square and uploads that.
+ * A contact card's photo. A JPEG profile photo is saved with the contact as it is, so it's on until the owner turns it
+ * off. Turning it on draws the profile photo into a 256-pixel JPEG square and uploads that as the card's own photo,
+ * because contact apps don't reliably read WebP.
  */
 export function ContactPhotoRow({ block, avatarUrl, mutate }: { block: Extract<Block, { type: "contact" }>; avatarUrl: string | null; mutate: Mutate }) {
   const [busy, setBusy] = useState(false);
+  const included = savedPhotoUrl(block, avatarUrl) !== null;
   const toggle = async (on: boolean) => {
     setBusy(true);
     if (!on) await mutate(() => api.removeBlockImage(block.id), "Photo removed from the card");
@@ -203,7 +205,7 @@ export function ContactPhotoRow({ block, avatarUrl, mutate }: { block: Extract<B
         <div className="text-[15px] font-semibold">Include my photo</div>
         <div className="text-sm text-neutral-500">{avatarUrl ? "Your profile photo shows on the saved contact." : "Add a profile photo first."}</div>
       </div>
-      {(avatarUrl || block.photoUrl) && <Toggle checked={!!block.photoUrl} label="Include my photo" onChange={(on) => void (busy || toggle(on))} />}
+      {(avatarUrl || block.photoUrl) && <Toggle checked={included} label="Include my photo" onChange={(on) => void (busy || toggle(on))} />}
     </div>
   );
 }

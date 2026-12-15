@@ -73,6 +73,21 @@ describe("contact cards", () => {
     expect(await env.MEDIA.head(third.photoUrl!.slice("/media/".length))).toBeNull();
   });
 
+  it("remembers that the owner took the photo off, until a new photo goes on", async () => {
+    const page = await freshPage("Maya");
+    const added = cardOf(await addBlock(db(), page.id, { type: "contact", email: "m@example.com" }));
+    expect(added.photoOff).toBe(false);
+    expect(cardOf(await removeBlockImage(db(), env.MEDIA, page.id, added.id)).photoOff).toBe(true);
+    const back = cardOf(await setBlockImage(db(), env.MEDIA, page.id, added.id, "image/jpeg", JPEG.buffer));
+    expect(back.photoOff).toBe(false);
+    expect(back.photoUrl).not.toBeNull();
+    // A new profile photo takes the copy off, but that isn't the owner turning the photo off.
+    await env.MEDIA.put(`avatars/${page.id}/new.jpg`, JPEG);
+    const after = cardOf(await setAvatar(db(), env.MEDIA, page.id, `avatars/${page.id}/new.jpg`));
+    expect(after.photoUrl).toBeNull();
+    expect(after.photoOff).toBe(false);
+  });
+
   it("checks the website like any link", async () => {
     const page = await freshPage("Maya");
     await expect(addBlock(db(), page.id, { type: "contact", website: "https://x.malware.test/" })).rejects.toMatchObject({ code: "content_blocked" });

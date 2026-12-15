@@ -1,6 +1,6 @@
 import qrcode from "qrcode-generator";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { phoneLabel } from "../../shared/contact";
+import { phoneLabel, savedPhotoUrl } from "../../shared/contact";
 import type { PageView } from "../api";
 import { Button, cx, Toggle, UiIcon } from "./ui";
 
@@ -16,6 +16,8 @@ function cardOf(page: PageView) {
   const card = page.blocks.find((b): b is Card => b.type === "contact");
   const c = card?.card;
   const url = `${location.origin}/${page.handle}`;
+  // The photo saved with the contact, always a JPEG (Outlook doesn't show WebP); without a card there's no photo.
+  const photo = card ? savedPhotoUrl(card, page.avatarUrl) : null;
   return {
     name: c?.name || page.displayName || page.handle,
     role: c ? [c.jobTitle, c.company].filter(Boolean).join(" · ") : "",
@@ -23,8 +25,7 @@ function cardOf(page: PageView) {
     email: c?.email ?? null,
     // The page's own link shows on its own line, so a card that links the page doesn't show it twice.
     website: c?.website && c.website.replace(/\/$/, "") !== url ? c.website : null,
-    // The card's photo is a JPEG (Outlook doesn't show WebP); without a card there's no photo.
-    photo: card?.photoUrl ? new URL(card.photoUrl, location.origin).href : null,
+    photo: photo ? new URL(photo, location.origin).href : null,
     url,
     label: url.replace(/^https?:\/\//, ""),
   };

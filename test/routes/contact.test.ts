@@ -38,6 +38,52 @@ describe("contact file", () => {
     expect(body.replace(/\r\n /g, "")).toContain(`PHOTO;ENCODING=b;TYPE=JPEG:${btoa(String.fromCharCode(...JPEG))}`);
   });
 
+  describe("the profile photo on the saved contact", () => {
+    const PROFILE = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, 8, 1, 2, 3, 4]);
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const photoLine = (bytes: Uint8Array) => `PHOTO;ENCODING=b;TYPE=JPEG:${btoa(String.fromCharCode(...bytes))}`;
+    const contactFile = async (handle: string) => (await (await call(`/${handle}/contact.vcf`, { headers: browser })).text()).replace(/\r\n /g, "");
+    async function withProfilePhoto(bytes: Uint8Array, ext: string) {
+      const { page, cardId } = await pageWithCard();
+      const key = `avatars/${page.id}/me.${ext}`;
+      await env.MEDIA.put(key, bytes);
+      await svc.setAvatar(db(), env.MEDIA, page.id, key);
+      return { page, cardId };
+    }
+
+    it("is saved with the contact when the card has no photo of its own", async () => {
+      const { page } = await withProfilePhoto(PROFILE, "jpg");
+      expect(await contactFile(page.handle)).toContain(photoLine(PROFILE));
+    });
+
+    it("is replaced by the card's own photo, and comes back when a new profile photo takes that off", async () => {
+      const { page, cardId } = await withProfilePhoto(PROFILE, "jpg");
+      await svc.setBlockImage(db(), env.MEDIA, page.id, cardId, "image/jpeg", JPEG.buffer);
+      expect(await contactFile(page.handle)).toContain(photoLine(JPEG));
+      const NEWER = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, 8, 9, 9, 9, 9]);
+      await env.MEDIA.put(`avatars/${page.id}/newer.jpg`, NEWER);
+      await svc.setAvatar(db(), env.MEDIA, page.id, `avatars/${page.id}/newer.jpg`);
+      expect(await contactFile(page.handle)).toContain(photoLine(NEWER));
+    });
+
+    it("stays off the contact once the owner turns the photo off, until they turn it back on", async () => {
+      const { page, cardId } = await withProfilePhoto(PROFILE, "jpg");
+      await svc.removeBlockImage(db(), env.MEDIA, page.id, cardId);
+      expect(await contactFile(page.handle)).not.toContain("PHOTO");
+      // A new profile photo doesn't turn it back on.
+      await env.MEDIA.put(`avatars/${page.id}/newer.jpg`, PROFILE);
+      await svc.setAvatar(db(), env.MEDIA, page.id, `avatars/${page.id}/newer.jpg`);
+      expect(await contactFile(page.handle)).not.toContain("PHOTO");
+      await svc.setBlockImage(db(), env.MEDIA, page.id, cardId, "image/jpeg", JPEG.buffer);
+      expect(await contactFile(page.handle)).toContain(photoLine(JPEG));
+    });
+
+    it("is left out when it isn't a JPEG, which contact apps don't all read", async () => {
+      const { page } = await withProfilePhoto(PNG, "png");
+      expect(await contactFile(page.handle)).not.toContain("PHOTO");
+    });
+  });
+
   it("404s when the page has no card, or it's hidden or scheduled out", async () => {
     const bare = await svc.createPage(db(), await makeUser(), uniqueHandle("vcf"));
     expect((await call(`/${bare.handle}/contact.vcf`, { headers: browser })).status).toBe(404);

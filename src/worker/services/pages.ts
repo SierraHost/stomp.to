@@ -70,10 +70,12 @@ export type BlockView = BlockBase &
     /** Products from a Shopify store; picks are product handles ([] shows the newest), failing after 3 missed reads. */
     | { type: "shop"; title: string; store: string; name: string; layout: ShopLayout; picks: string[]; items: ShopItemView[]; failing: boolean }
     /**
-     * A contact card: the "Save contact" button, or the whole card on the page (layout "card"). photoUrl is the small
-     * JPEG put in the contact file; logoUrl a company logo shown on the card. swap: visitors can send theirs back.
+     * A contact card: the "Save contact" button, or the whole card on the page (layout "card"). photoUrl is the card's
+     * own small JPEG for the contact file; without one the file takes the profile photo, unless photoOff (the owner
+     * turned the photo off; savedPhotoUrl in shared/contact.ts). logoUrl: a company logo shown on the card. swap:
+     * visitors can send theirs back.
      */
-    | { type: "contact"; card: ContactCard; photoUrl: string | null; layout: ContactLayout; swap: boolean; logoUrl: string | null }
+    | { type: "contact"; card: ContactCard; photoUrl: string | null; photoOff: boolean; layout: ContactLayout; swap: boolean; logoUrl: string | null }
     /** Something to sell (services/products.ts). Shown only in the editor, and only while the store is on. */
     | ({ type: "product"; images: GalleryImage[] } & ProductFields)
   );
@@ -212,7 +214,7 @@ function toBlockView(row: BlockRow, products: ProductContext = NO_PRODUCTS): Blo
   }
   if (row.type === "contact") {
     const logoUrl = str(data.logoKey) ? mediaUrl(str(data.logoKey)) : null;
-    return { ...base, type: "contact", card: readContact(data), photoUrl: str(data.photoKey) ? mediaUrl(str(data.photoKey)) : null, ...contactLook(data), logoUrl };
+    return { ...base, type: "contact", card: readContact(data), photoUrl: str(data.photoKey) ? mediaUrl(str(data.photoKey)) : null, photoOff: data.photoOff === true, ...contactLook(data), logoUrl };
   }
   if (row.type === "posts") {
     const urls = Array.isArray(data.urls) ? (data.urls as unknown[]).filter((u): u is string => typeof u === "string") : [];
@@ -603,8 +605,8 @@ const contactCardOf = (db: Db, pageId: string) =>
     .limit(1);
 
 /**
- * A contact card's photo is a copy of the profile photo, so a new or removed profile photo takes it off the card (the
- * editor makes a fresh copy when the owner turns it back on). Gives the statement that does it, to run with the
+ * A contact card's photo is a copy of the profile photo, so a new or removed profile photo takes it off the card; the
+ * saved contact then carries the new profile photo itself (savedPhotoUrl in shared/contact.ts). Gives the statement that does it, to run with the
  * profile photo's own save, and the file to delete after it; null when the card has no photo. Only the photo comes
  * off, in SQL, and only if it's still the one read, so a logo landing on the card at the same moment stays.
  */
@@ -1122,6 +1124,9 @@ async function swapContactImage(db: Db, media: R2Bucket, pageId: string, blockId
     const old = str(data[field]);
     if (key) data[field] = key;
     else delete data[field];
+    // The owner putting a photo on or taking it off: off stays off, even when the profile photo changes.
+    if (field === "photoKey" && key) delete data.photoOff;
+    else if (field === "photoKey") data.photoOff = true;
     const [written] = await db.batch([
       db.update(blocks).set({ dataJson: JSON.stringify(data) }).where(and(eq(blocks.id, row.id), eq(blocks.dataJson, row.dataJson))),
       touch(db, pageId),

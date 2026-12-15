@@ -13,6 +13,12 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
 
 ### Fixed
 
+- A contact card's saved contact now carries the page's profile photo when it's a JPEG and the card has no photo of its
+  own, until the owner turns Include my photo off. Before, the photo went on only when the owner turned it on, and
+  every new profile photo took it off again, while a Full card at the top of the page kept showing the profile photo:
+  the page looked right, but the contact a visitor saved had no picture. A card the owner turned the photo off on
+  remembers it (`photoOff` in the block's data); cards from before this release read as on. The email signature and
+  the owner tools' page summary use the same photo.
 - A plain `http://` address (an old link, or someone typing the site's name) no longer fails with Cloudflare error
   1101. It redirects to `https://`: 301 for GET and HEAD, 308 for other methods so a POST stays a POST. `http://www.`
   goes to `https://` without `www.` in one step. localhost, `127.0.0.0/8` and `::1` keep plain http for local

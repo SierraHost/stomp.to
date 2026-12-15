@@ -41,7 +41,7 @@ import { acceptStaffInvite, peekStaffInvite } from "../services/staff";
 import { deviceOf, languagesOf } from "../../shared/personalize";
 import { checkPagePasscode, getPageByHandle, getPageById, type PageView, unlockLink } from "../services/pages";
 import { isLive } from "../../shared/blocks";
-import { vcard } from "../../shared/contact";
+import { savedPhotoUrl, vcard } from "../../shared/contact";
 import { contactPhotoBase64 } from "../services/contactCards";
 import { liveRedirect, readSettings, unlockCookieName, unlockCookieValue, withUtm } from "../services/settings";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -573,7 +573,7 @@ export const publicRoutes = new Hono<AppEnv>()
     if (c.req.query("src") === "qr" && !isBot(c.req.header("user-agent")) && (await allow(c.env.HIT_LIMITER, c.req.raw, page.id))) {
       c.executionCtx.waitUntil(Promise.all([recordQrScan(db, page.id, country(c.req.raw)), recordClick(db, page.id, block.id, country(c.req.raw))]));
     }
-    return new Response(vcard(block.card, await contactPhotoBase64(c.env, block.photoUrl)), {
+    return new Response(vcard(block.card, await contactPhotoBase64(c.env, savedPhotoUrl(block, page.avatarUrl))), {
       headers: {
         "content-type": "text/vcard; charset=utf-8",
         "content-disposition": `attachment; filename="${page.handle}.vcf"`,
