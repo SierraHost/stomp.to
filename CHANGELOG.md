@@ -25,6 +25,13 @@ Write new entries under **Unreleased**, in plain words, grouped as **Added**, **
   development. `@cloudflare/workers-oauth-provider` 1.4.0 refuses an http address anywhere but localhost, so since
   that update every plain-http request the Worker handled threw.
 
+### Removed
+
+- "Send everyone to one link": the page setting, the `redirect` field of the settings API and of the `update_profile`
+  MCP tool, and `redirectsTo` in a page's `profile.json`. A phishing page used it to hide its target behind a trusted
+  address. A redirect already stored stops working when you update, and visitors see the page again. There's no
+  migration, and a `redirect` sent to the API is ignored.
+
 ### Security
 
 - The click links in tracked emails (`/mail/c/<id>?u=…`) could send people to another site. The check let a path like

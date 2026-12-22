@@ -1,24 +1,9 @@
 import { useRef, useState } from "react";
 import { useHost } from "../config";
-import { isLive } from "../../shared/blocks";
 import { SEO_LIMITS } from "../../shared/schema";
 import { api, type Mutate, type PageView } from "../api";
 import { fitImage, PHOTO_ACCEPT, photoForUpload } from "../image";
 import { Button, Card, cx, inputClass, Toggle, UiIcon } from "./ui";
-
-const toLocalInput = (iso: string | null) => {
-  if (!iso) return "";
-  const d = new Date(iso);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-};
-const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : null);
-
-/** The redirect's target while it's on and inside its dates. */
-export function liveRedirect(page: PageView): string | null {
-  const r = page.settings.redirect;
-  return r && isLive({ visible: true, startsAt: r.startsAt, endsAt: r.endsAt }) ? r.url : null;
-}
 
 function Counter({ value, max }: { value: string; max: number }) {
   return <span className={cx("text-xs tabular-nums", value.length > max - 10 ? "text-amber-700" : "text-neutral-400")}>{`${value.length}/${max}`}</span>;
@@ -108,66 +93,6 @@ export function SeoScreen({ page, mutate }: { page: PageView; mutate: Mutate }) 
         <Button className="justify-self-start" disabled={!dirty} onClick={() => void mutate(() => api.updateSettings({ seoTitle: title.trim(), seoDescription: description.trim() }), "Saved")}>
           Save
         </Button>
-      </div>
-    </Card>
-  );
-}
-
-/** Send everyone to one link: for a launch or a campaign, with optional dates. */
-export function RedirectScreen({ page, mutate }: { page: PageView; mutate: Mutate }) {
-  const r = page.settings.redirect;
-  const links = page.blocks.flatMap((b) => (b.type === "link" && !b.locked ? [{ title: b.title, url: b.url }] : []));
-  const [url, setUrl] = useState(r?.url ?? "");
-  const [start, setStart] = useState(toLocalInput(r?.startsAt ?? null));
-  const [end, setEnd] = useState(toLocalInput(r?.endsAt ?? null));
-  const live = liveRedirect(page);
-  const save = () => mutate(() => api.updateSettings({ redirect: { url: url.trim(), startsAt: fromLocalInput(start), endsAt: fromLocalInput(end) } }), "Saved. Visitors go straight to that link.");
-
-  return (
-    <Card title="Send everyone to one link" description="For a launch or a campaign: everyone who opens your page goes straight to one link. Search engines and your preview still see your page.">
-      <div className="grid gap-4">
-        {r && (
-          <p className={cx("rounded-2xl px-4 py-3 text-sm font-semibold", live ? "bg-amber-100 text-amber-900" : "bg-neutral-100 text-neutral-700")}>
-            {live ? `On now: visitors go to ${r.url}` : `Set for ${r.url}, outside its dates right now.`}
-          </p>
-        )}
-        {links.length > 0 && (
-          <label className="grid gap-1 text-xs font-semibold text-neutral-600">
-            Pick one of your links
-            <select className={inputClass} value={links.some((l) => l.url === url) ? url : ""} onChange={(e) => e.target.value && setUrl(e.target.value)}>
-              <option value="">Choose a link…</option>
-              {links.map((l) => (
-                <option key={l.url} value={l.url}>
-                  {l.title}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <label className="grid gap-1 text-xs font-semibold text-neutral-600">
-          {links.length ? "Or any link" : "Link"}
-          <input className={inputClass} value={url} inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="https://…" onChange={(e) => setUrl(e.target.value)} />
-        </label>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="grid gap-1 text-xs font-semibold text-neutral-600">
-            Starts (optional)
-            <input type="datetime-local" className={inputClass} value={start} onChange={(e) => setStart(e.target.value)} />
-          </label>
-          <label className="grid gap-1 text-xs font-semibold text-neutral-600">
-            Ends (optional)
-            <input type="datetime-local" className={inputClass} value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} />
-          </label>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={!url.trim()} onClick={() => void save()}>
-            {r ? "Save" : "Turn on"}
-          </Button>
-          {r && (
-            <Button variant="secondary" onClick={() => void mutate(() => api.updateSettings({ redirect: null }), "Off. Visitors see your page again.")}>
-              Turn off
-            </Button>
-          )}
-        </div>
       </div>
     </Card>
   );

@@ -341,12 +341,11 @@ async function build(db: Db, page: PageRow, socialRows: (typeof socials.$inferSe
   };
 }
 
-/** Changes page-wide settings (redirect, passcode, search and sharing, UTM tags). */
+/** Changes page-wide settings (passcode, search and sharing, UTM tags). */
 export async function updateSettings(db: Db, pageId: string, patch: SettingsPatch): Promise<PageView> {
   const { stored, ready } = await readSettings(db, pageId);
   if (!ready) throw new ServiceError("not_ready", "This setting is almost ready. Try again in a little while.");
-  // The redirect's lookup and the AI check on the words run together.
-  await Promise.all([patch.redirect && assertLinkAllowed(patch.redirect.url), (patch.seoTitle || patch.seoDescription) && assertTextAllowed(pageId, patch.seoTitle, patch.seoDescription)]);
+  if (patch.seoTitle || patch.seoDescription) await assertTextAllowed(pageId, patch.seoTitle, patch.seoDescription);
   await writeSettings(db, pageId, await applySettingsPatch(stored, patch));
   await touch(db, pageId);
   return getPageById(db, pageId);

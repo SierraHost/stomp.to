@@ -55,11 +55,9 @@ export type ToolResult = { content: { type: "text"; text: string }[]; isError?: 
 /** A readable summary of the page that includes the ids the other tools need. */
 function settingsLines(s: svc.PageView["settings"]): string[] {
   if (!s.ready) return [];
-  const when = (r: NonNullable<typeof s.redirect>) => [r.startsAt && `from ${r.startsAt}`, r.endsAt && `until ${r.endsAt}`].filter(Boolean).join(" ");
   return [
     `Private (passcode): ${s.private ? "yes" : "no"}`,
     `Verified badge: ${s.verified ? `${verifiedLabel(s.verified)} (checked ${new Date(s.verified.at).toISOString().slice(0, 10)}; shown while it's linked on the page)` : "none (the owner sets it up in Settings → Verified badge)"}`,
-    `Send everyone to one link: ${s.redirect ? `${s.redirect.url}${when(s.redirect) ? ` (${when(s.redirect)})` : ""}` : "off"}`,
     `Search and sharing: ${s.seo.title || s.seo.description ? `title "${s.seo.title || "(default)"}", description "${s.seo.description || "(default)"}"` : "defaults"}${s.seo.imageUrl ? ", custom share image" : ""}`,
     `Meta Pixel: ${s.tracking.metaPixel || "off"}; Google Analytics: ${s.tracking.ga4 || "off"} (both load only for visitors who accept the cookie banner)`,
     `UTM tags on outgoing links: ${s.utm ? `utm_source=${s.utm.source}&utm_medium=${s.utm.medium}&utm_campaign=${s.utm.campaign}` : "off"}`,
@@ -396,7 +394,7 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
       description:
         "Change the display name, bio, whether the small \"Made with stomp.to\" badge shows, and whether visitors (and their AI) can " +
         "subscribe by email or send the user messages. Also the page-wide settings: the search and sharing title and description, affiliate tags for book buttons, " +
-        "sending every visitor to one link (redirect, optionally between dates), a passcode that makes the page private, UTM tags on outgoing links, " +
+        "a passcode that makes the page private, UTM tags on outgoing links, " +
         "and a Meta Pixel or Google Analytics ID (loaded only for visitors who accept a cookie banner). " +
         "Also the profile photo, from an https image link. " +
         "Omit fields to keep them; null turns a setting off.",
@@ -409,11 +407,6 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
         allowMessages: z.boolean().optional().describe("Allow visitors and their AI to send the user messages by email."),
         seoTitle: z.string().max(SEO_LIMITS.title).optional().describe('The title search engines and social apps show for the page ("" uses the default).'),
         seoDescription: z.string().max(SEO_LIMITS.description).optional().describe('The description search engines and social apps show ("" uses the default).'),
-        redirect: z
-          .object({ url, ...schedule })
-          .nullable()
-          .optional()
-          .describe("Send every visitor straight to this link, for a launch or campaign, optionally only between startsAt and endsAt. Search engines still see the page. null turns it off."),
         passcode: z.string().min(4).max(64).nullable().optional().describe("Make the page private: visitors type this passcode once per device. A new one replaces the old; null makes the page public again. Passcodes can't be read back."),
         amazonTag: z.string().max(40).optional().describe('Amazon Associates tag (like name-20) added to book buttons\' Amazon links. "" removes it.'),
         bookshopId: z.string().max(10).optional().describe('Bookshop.org affiliate ID (a number) used for book buttons\' Bookshop.org links. "" removes it.'),
@@ -436,7 +429,6 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
         allowMessages,
         seoTitle,
         seoDescription,
-        redirect,
         passcode,
         utm,
         amazonTag,
@@ -453,7 +445,6 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
         allowMessages?: boolean;
         seoTitle?: string;
         seoDescription?: string;
-        redirect?: ({ url: string } & Schedule) | null;
         passcode?: string | null;
         utm?: { source: string; medium: string; campaign: string } | null;
         amazonTag?: string;
@@ -461,7 +452,7 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
         metaPixelId?: string;
         googleAnalyticsId?: string;
       }) => {
-        const touchesSettings = [allowSubscribe, allowMessages, seoTitle, seoDescription, redirect, passcode, utm, amazonTag, bookshopId, metaPixelId, googleAnalyticsId].some((v) => v !== undefined);
+        const touchesSettings = [allowSubscribe, allowMessages, seoTitle, seoDescription, passcode, utm, amazonTag, bookshopId, metaPixelId, googleAnalyticsId].some((v) => v !== undefined);
         // Only the page's id is needed until the answer, which reads the whole page once.
         const page = { id: (touchesSettings ? await adminPageRef() : await myPageRef()).pageId };
         // The name, bio and badge are one write. It runs (and marks the page changed) even with none of them.
@@ -475,7 +466,7 @@ export function buildOwnerMcpServer(env: Env, userId: string, origin: string, gr
           await svc.setAvatar(db, env.MEDIA, page.id, image ? await storeImage(env.MEDIA, "avatars", page.id, image.type, image.body) : null);
         }
         await setVisitorSettings(db, page.id, { allowSubscribe, allowMessages });
-        const settings = settingsPatchSchema.parse({ seoTitle, seoDescription, redirect, passcode, utm, amazonTag, bookshopId, metaPixelId, gaMeasurementId: googleAnalyticsId });
+        const settings = settingsPatchSchema.parse({ seoTitle, seoDescription, passcode, utm, amazonTag, bookshopId, metaPixelId, gaMeasurementId: googleAnalyticsId });
         if (Object.values(settings).some((v) => v !== undefined)) await svc.updateSettings(db, page.id, settings);
         return done(await svc.getPageById(db, page.id), "Profile updated.");
       },

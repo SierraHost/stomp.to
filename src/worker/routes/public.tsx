@@ -43,7 +43,7 @@ import { checkPagePasscode, getPageByHandle, getPageById, type PageView, unlockL
 import { isLive } from "../../shared/blocks";
 import { savedPhotoUrl, vcard } from "../../shared/contact";
 import { contactPhotoBase64 } from "../services/contactCards";
-import { liveRedirect, readSettings, unlockCookieName, unlockCookieValue, withUtm } from "../services/settings";
+import { readSettings, unlockCookieName, unlockCookieValue, withUtm } from "../services/settings";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { PurchasesCodePage, PurchasesEmailPage, PurchasesListPage } from "../render/purchases";
 import { buyerEmail, checkCode, endSession, PURCHASES_COOKIE, purchasesOf, requestCode, SESSION_SECONDS, sessionEmail } from "../services/purchases";
@@ -807,13 +807,6 @@ export const publicRoutes = new Hono<AppEnv>()
         c.header("cache-control", "no-store");
         return html(c, <PrivatePage page={page} origin={originOf(c)} wrong={c.req.query("wrong") === "1"} />);
       }
-    }
-    // "Send everyone to one link": people go straight there; search engines and the editor preview still see the page.
-    const target = preview ? null : liveRedirect(page.settings);
-    if (target && !isBot(c.req.header("user-agent"))) {
-      if (await allow(c.env.HIT_LIMITER, c.req.raw, page.id)) c.executionCtx.waitUntil(recordView(db, page.id, country(c.req.raw)));
-      c.header("cache-control", "no-store");
-      return c.redirect(withUtm(target, page.settings.utm), 302);
     }
     const unlock = c.req.query("unlock")?.slice(0, 50);
     // Coming back from a wrong code isn't a new visit.

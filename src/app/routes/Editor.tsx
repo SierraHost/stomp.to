@@ -12,7 +12,6 @@ import { ProductSheet } from "../components/ProductSheet";
 import { ProfileCard } from "../components/ProfileCard";
 import { SaveOnClose, useFlushRegistry } from "../components/saveOnClose";
 import { SocialsCard } from "../components/SocialsCard";
-import { liveRedirect } from "../components/settingsScreens";
 import { Button, cx, SectionHeader, UiIcon, useToast } from "../components/ui";
 import { canManageStore, closeAction, editorPath, type SheetRoute } from "../nav";
 import { closeOverlay, navigate, openOverlay } from "../router";
@@ -20,7 +19,7 @@ import type { SectionProps } from "../Workspace";
 
 const pathOf = (sheet: SheetRoute | null) => editorPath({ section: "page", sheet, row: null });
 
-/** A page-wide state worth knowing while editing (a live redirect, a private page), with a way to change it. */
+/** A page-wide state worth knowing while editing (a private page), with a way to change it. */
 function Banner({ tone, href, action, children }: { tone: "amber" | "violet"; href: string; action: string; children: React.ReactNode }) {
   return (
     <div className={cx("flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold", tone === "amber" ? "bg-amber-100 text-amber-900" : "bg-violet-100 text-violet-900")}>
@@ -149,11 +148,6 @@ export function Editor({ page, mutate, apply, version, route, access, reorderBlo
             </Button>
           }
         />
-        {liveRedirect(page) && (
-          <Banner tone="amber" href="/edit/settings/redirect" action="Change">
-            Everyone who opens your page goes to {liveRedirect(page)}
-          </Banner>
-        )}
         {page.settings.private && (
           <Banner tone="violet" href="/edit/settings/private" action="Change">
             Your page is private. Visitors need the passcode.

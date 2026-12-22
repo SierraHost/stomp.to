@@ -11,7 +11,6 @@ export type SettingsRow =
   | "usage"
   | "passkeys"
   | "seo"
-  | "redirect"
   | "private"
   | "selling"
   | "utm"
@@ -60,7 +59,6 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   "usage",
   "passkeys",
   "seo",
-  "redirect",
   "private",
   "selling",
   "utm",

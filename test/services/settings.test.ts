@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EMPTY_KIT } from "../../src/shared/kit";
 import { settingsPatchSchema } from "../../src/shared/schema";
 import { checkPagePasscode, createPage, getPageById, updateSettings } from "../../src/worker/services/pages";
-import { liveRedirect, readSettings, toSettingsView, withUtm, writeSettings } from "../../src/worker/services/settings";
+import { readSettings, toSettingsView, withUtm, writeSettings } from "../../src/worker/services/settings";
 import { db, makeUser, uniqueHandle } from "../helpers";
 
 const freshPage = async () => createPage(db(), await makeUser(), uniqueHandle("set"));
@@ -10,7 +10,7 @@ const freshPage = async () => createPage(db(), await makeUser(), uniqueHandle("s
 describe("page settings", () => {
   it("start empty and ready", async () => {
     const page = await freshPage();
-    expect(page.settings).toEqual({ ready: true, redirect: null, private: false, seo: { title: "", description: "", imageUrl: null }, utm: null, affiliates: { amazon: "", bookshop: "" }, kit: EMPTY_KIT, askPhone: false, tracking: { metaPixel: "", ga4: "" }, verified: null });
+    expect(page.settings).toEqual({ ready: true, private: false, seo: { title: "", description: "", imageUrl: null }, utm: null, affiliates: { amazon: "", bookshop: "" }, kit: EMPTY_KIT, askPhone: false, tracking: { metaPixel: "", ga4: "" }, verified: null });
   });
 
   it("read as not ready, with defaults, before the settings table exists", async () => {
@@ -18,17 +18,8 @@ describe("page settings", () => {
     expect(await readSettings(broken as never, "p")).toEqual({ stored: {}, ready: false });
   });
 
-  it("send everyone to one link, between dates", async () => {
-    const page = await freshPage();
-    const day = 86_400_000;
-    let p = await updateSettings(db(), page.id, { redirect: { url: "https://launch.example.com/" } });
-    expect(liveRedirect(p.settings)).toBe("https://launch.example.com/");
-    p = await updateSettings(db(), page.id, { redirect: { url: "https://launch.example.com/", startsAt: new Date(Date.now() + day).toISOString() } });
-    expect(p.settings.redirect?.startsAt).toBeTruthy();
-    expect(liveRedirect(p.settings)).toBeNull();
-    p = await updateSettings(db(), page.id, { redirect: null });
-    expect(p.settings.redirect).toBeNull();
-    await expect(updateSettings(db(), page.id, { redirect: { url: "https://x.malware.test/" } })).rejects.toMatchObject({ code: "content_blocked" });
+  it("has no redirect setting: one sent by an old client is dropped", () => {
+    expect(settingsPatchSchema.parse({ redirect: { url: "https://launch.example.com/" } })).toEqual({});
   });
 
   it("make a page private with a passcode, change it and make it public", async () => {
