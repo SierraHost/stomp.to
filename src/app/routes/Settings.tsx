@@ -5,7 +5,7 @@ import { domainRowDetail } from "../../shared/domains";
 import { useHost } from "../config";
 import { ImportCard } from "../components/ImportCard";
 import { PeopleScreen } from "../components/PeopleScreen";
-import { AffiliatesScreen, liveRedirect, PrivateScreen, RedirectScreen, SeoScreen, TrackingScreen, UtmScreen } from "../components/settingsScreens";
+import { AffiliatesScreen, PrivateScreen, SeoScreen, TrackingScreen, UtmScreen } from "../components/settingsScreens";
 import { VerifyScreen } from "../components/VerifyScreen";
 import { AccountScreen, RequirePasskeyScreen } from "../components/PasskeyScreens";
 import { PlanScreen, StaffScreen } from "../components/AccountPlanScreens";
@@ -39,7 +39,6 @@ const ROWS: Record<SettingsRow, { label: string; detail: (p: SectionProps["page"
   people: { label: "People", detail: (_, me) => (me.role === "owner" ? "Invite admins and editors, or hand the page over" : `You're ${me.role === "admin" ? "an admin" : "an editor"} here`) },
   passkeys: { label: "Require passkeys", detail: (_, me) => (me.requirePasskey ? "On: everyone signs in with a passkey" : "Off") },
   seo: { label: "Search and sharing", detail: (p) => (p.settings.seo.title || p.settings.seo.description || p.settings.seo.imageUrl ? "Custom" : "Default") },
-  redirect: { label: "Send everyone to one link", detail: (p) => (liveRedirect(p) ? "On now" : p.settings.redirect ? "Scheduled" : "Off") },
   private: { label: "Private page", detail: (p) => (p.settings.private ? "On: passcode needed" : "Off") },
   selling: { label: "Selling", detail: (_, __, store) => sellingDetail(store) },
   utm: { label: "UTM tags", detail: (p) => (p.settings.utm ? "On" : "Off") },
@@ -62,7 +61,7 @@ const ROWS: Record<SettingsRow, { label: string; detail: (p: SectionProps["page"
 };
 
 const GROUPS: { title: string; rows: SettingsRow[] }[] = [
-  { title: "This page", rows: ["handle", "domain", "verified", "people", "usage", "passkeys", "seo", "redirect", "private", "selling"] },
+  { title: "This page", rows: ["handle", "domain", "verified", "people", "usage", "passkeys", "seo", "private", "selling"] },
   { title: "Links and tracking", rows: ["utm", "tracking", "affiliates"] },
   { title: "AI, apps and webhooks", rows: ["ai", "apps", "api", "webhooks"] },
   { title: "Move and account", rows: ["import", "plan", "staff", "account"] },
@@ -70,7 +69,7 @@ const GROUPS: { title: string; rows: SettingsRow[] }[] = [
 
 /** Settings: a grouped list; each row opens its own screen at /edit/settings/<row>. */
 /** Rows that need the page settings table (migration 0003); hidden until it exists. */
-const NEEDS_SETTINGS: SettingsRow[] = ["verified", "passkeys", "seo", "redirect", "private", "utm", "tracking", "affiliates"];
+const NEEDS_SETTINGS: SettingsRow[] = ["verified", "passkeys", "seo", "private", "utm", "tracking", "affiliates"];
 
 export function Settings({ page, mutate, apply, route, me, onLogout, onMeChange, access }: SectionProps & { me: Me; onLogout: () => void; onMeChange: (patch: Partial<Me>) => void }) {
   const host = useHost();
@@ -131,7 +130,6 @@ export function Settings({ page, mutate, apply, route, me, onLogout, onMeChange,
         {row === "usage" && <UsageCard pageId={page.id} />}
         {row === "verified" && <VerifyScreen page={page} mutate={mutate} />}
         {row === "seo" && <SeoScreen page={page} mutate={mutate} />}
-        {row === "redirect" && <RedirectScreen page={page} mutate={mutate} />}
         {row === "private" && <PrivateScreen page={page} mutate={mutate} />}
         {row === "selling" && <SellingScreen role={me.role} />}
         {row === "utm" && <UtmScreen page={page} mutate={mutate} />}

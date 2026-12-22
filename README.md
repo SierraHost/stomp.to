@@ -66,7 +66,7 @@ LLC.
 - 24 themes, 22 fonts (the web fonts served from your own domain, never Google Fonts), photo and video backgrounds,
   and three header layouts.
 - A media kit at `/{handle}/kit`, with a PDF.
-- Private pages, redirects, search and sharing titles, UTM tags, a verified badge, and Meta Pixel or Google Analytics
+- Private pages, search and sharing titles, UTM tags, a verified badge, and Meta Pixel or Google Analytics
   behind a cookie banner.
 - A page at a domain of its own (`www.example.org`), through Cloudflare for SaaS, with steps written for the owner's
   DNS company (optional: [Custom domains](#custom-domains)).

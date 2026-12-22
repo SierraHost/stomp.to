@@ -377,12 +377,6 @@ const utmValue = z
 
 /** Page-wide settings. Each field is optional; null turns that setting off. */
 export const settingsPatchSchema = z.object({
-  /** Send every visitor to one link, optionally between two dates. */
-  redirect: z
-    .object({ url: urlSchema, ...scheduleFields })
-    .refine(endsAfterStart, ENDS_AFTER_START)
-    .nullable()
-    .optional(),
   /** A passcode visitors type once per device to see the page. */
   passcode: z.string().trim().min(4, "Use at least 4 characters for the passcode.").max(64, "Keep the passcode to 64 characters.").nullable().optional(),
   seoTitle: z.string().trim().max(SEO_LIMITS.title, `Keep the title to ${SEO_LIMITS.title} characters.`).optional(),

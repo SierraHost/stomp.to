@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getDb } from "../../src/worker/db/client";
 import * as svc from "../../src/worker/services/pages";
+import { writeSettings } from "../../src/worker/services/settings";
 import { getStats } from "../../src/worker/services/stats";
 import { env } from "cloudflare:test";
 import { call, makeUser, signIn, uniqueHandle } from "../helpers";
@@ -51,19 +52,14 @@ describe("public profile page", () => {
     expect(html).toContain("Made with stomp.to");
   });
 
-  it("sends people to one link while the redirect is on, but bots and previews see the page", async () => {
+  it("never forwards visitors to another site, even with a redirect stored by an older version", async () => {
     const userId = await makeUser();
     const page = await svc.createPage(db(), userId, uniqueHandle("redir"));
     await svc.addBlock(db(), page.id, { type: "link", title: "Shop", url: "https://shop.example.com/" });
-    await svc.updateSettings(db(), page.id, { redirect: { url: "https://launch.example.com/" }, utm: { source: "stomp.to", medium: "link_in_bio", campaign: "x" } });
+    await writeSettings(db(), page.id, { redirect: { url: "https://launch.example.com/" } } as never);
     const human = await call(`/${page.handle}`, { headers: browser, redirect: "manual" });
-    expect(human.status).toBe(302);
-    expect(human.headers.get("location")).toBe("https://launch.example.com/?utm_source=stomp.to&utm_medium=link_in_bio&utm_campaign=x");
-    const bot = await call(`/${page.handle}`, { headers: { "user-agent": "Mozilla/5.0 (compatible; Googlebot/2.1)" }, redirect: "manual" });
-    expect(bot.status).toBe(200);
-    const preview = await call(`/${page.handle}?preview=1`, { headers: browser, redirect: "manual" });
-    expect(preview.status).toBe(200);
-    expect(JSON.parse(await (await call(`/${page.handle}/profile.json`)).text()).redirectsTo).toBe("https://launch.example.com/");
+    expect(human.status).toBe(200);
+    expect(await (await call(`/${page.handle}/profile.json`)).text()).not.toContain("launch.example.com");
   });
 
   it("uses the search and sharing title and description, and tags outgoing links in the page script", async () => {

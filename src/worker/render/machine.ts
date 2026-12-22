@@ -1,4 +1,3 @@
-import { liveRedirect } from "../services/settings";
 import { bookStoreName, withAffiliate } from "../../shared/books";
 import { blocksForVisitors, blocksOnPage } from "../../shared/blocks";
 import { isUpcoming, musicServiceById } from "../../shared/music";
@@ -124,8 +123,6 @@ export function publicProfile(page: PageView, origin: string) {
     /** What a visitor's AI can do through the MCP server, besides reading. */
     actions: { subscribe: page.allowSubscribe, sendMessage: page.allowMessages, remindMe: visible.some((b) => b.type === "music" && isUpcoming(b)) },
     ...(page.settings.private && { private: true }),
-    // While "send everyone to one link" is on, visitors land there instead of on the page.
-    ...(!page.settings.private && liveRedirect(page.settings) && { redirectsTo: liveRedirect(page.settings) }),
     updatedAt: new Date(page.updatedAt).toISOString(),
   };
 }

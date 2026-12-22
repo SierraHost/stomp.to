@@ -1,5 +1,4 @@
 import { eq } from "drizzle-orm";
-import { isLive } from "../../shared/blocks";
 import type { SettingsPatch } from "../../shared/schema";
 import type { Db } from "../db/client";
 import { EMPTY_KIT, fullKit, type Kit } from "../../shared/kit";
@@ -9,7 +8,6 @@ import { mediaUrl } from "./media";
 
 /** What's stored per page. The passcode is kept as a salted hash, never as typed. */
 export type StoredSettings = {
-  redirect?: { url: string; startsAt?: string; endsAt?: string };
   lock?: { salt: string; hash: string };
   seo?: { title?: string; description?: string; imageKey?: string };
   utm?: { source: string; medium: string; campaign: string };
@@ -34,7 +32,6 @@ export type StoredSettings = {
 export type SettingsView = {
   /** False until migration 0003 is applied; the editor hides these settings until then. */
   ready: boolean;
-  redirect: { url: string; startsAt: string | null; endsAt: string | null } | null;
   private: boolean;
   seo: { title: string; description: string; imageUrl: string | null };
   utm: { source: string; medium: string; campaign: string } | null;
@@ -49,12 +46,11 @@ export type SettingsView = {
   verified: Verified | null;
 };
 
-export const NO_SETTINGS: SettingsView = { ready: true, redirect: null, private: false, seo: { title: "", description: "", imageUrl: null }, utm: null, affiliates: { amazon: "", bookshop: "" }, kit: EMPTY_KIT, askPhone: false, tracking: { metaPixel: "", ga4: "" }, verified: null };
+export const NO_SETTINGS: SettingsView = { ready: true, private: false, seo: { title: "", description: "", imageUrl: null }, utm: null, affiliates: { amazon: "", bookshop: "" }, kit: EMPTY_KIT, askPhone: false, tracking: { metaPixel: "", ga4: "" }, verified: null };
 
 export function toSettingsView(stored: StoredSettings, ready = true): SettingsView {
   return {
     ready,
-    redirect: stored.redirect ? { url: stored.redirect.url, startsAt: stored.redirect.startsAt ?? null, endsAt: stored.redirect.endsAt ?? null } : null,
     private: !!stored.lock,
     seo: { title: stored.seo?.title ?? "", description: stored.seo?.description ?? "", imageUrl: stored.seo?.imageKey ? mediaUrl(stored.seo.imageKey) : null },
     utm: stored.utm ?? null,
@@ -97,10 +93,6 @@ const randomHex = () => [...crypto.getRandomValues(new Uint8Array(16))].map((x) 
 /** Applies a settings change to what's stored. Returns the new stored settings. */
 export async function applySettingsPatch(stored: StoredSettings, patch: SettingsPatch): Promise<StoredSettings> {
   const next: StoredSettings = structuredClone(stored);
-  if (patch.redirect === null) delete next.redirect;
-  else if (patch.redirect) {
-    next.redirect = { url: patch.redirect.url, ...(patch.redirect.startsAt && { startsAt: patch.redirect.startsAt }), ...(patch.redirect.endsAt && { endsAt: patch.redirect.endsAt }) };
-  }
   if (patch.passcode === null) delete next.lock;
   else if (patch.passcode) {
     const salt = randomHex();
@@ -131,12 +123,6 @@ export async function applySettingsPatch(stored: StoredSettings, patch: Settings
     else delete next.tracking;
   }
   return next;
-}
-
-/** The redirect's target while it's switched on and inside its dates, else null. */
-export function liveRedirect(settings: SettingsView, now = Date.now()): string | null {
-  const r = settings.redirect;
-  return r && isLive({ visible: true, startsAt: r.startsAt, endsAt: r.endsAt }, now) ? r.url : null;
 }
 
 /** The value of the cookie that remembers a device typed the right passcode. Changing the passcode changes it. */

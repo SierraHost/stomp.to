@@ -26,7 +26,7 @@ describe("editor routes", () => {
   ])("%s", (path, route) => expect(parseEditorPath(path)).toEqual(route));
 
   it("round-trips canonical paths", () => {
-    for (const p of ["/edit", "/edit/add", "/edit/header", "/edit/block/x1", "/edit/design", "/edit/audience", "/stats", "/edit/settings", "/edit/settings/import", "/edit/settings/redirect", "/edit/settings/utm", "/edit/settings/usage"]) {
+    for (const p of ["/edit", "/edit/add", "/edit/header", "/edit/block/x1", "/edit/design", "/edit/audience", "/stats", "/edit/settings", "/edit/settings/import", "/edit/settings/utm", "/edit/settings/usage"]) {
       expect(editorPath(parseEditorPath(p))).toBe(p);
     }
     for (const p of ["/edit/sales", "/edit/settings/selling"]) expect(editorPath(parseEditorPath(p, owner))).toBe(p);
